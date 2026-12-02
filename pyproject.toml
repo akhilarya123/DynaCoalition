@@ -21,9 +21,12 @@ train = [
 analysis = [
     "pandas>=2.0",
     "scikit-learn>=1.3",   # adjusted_rand_score, KMeans
-    "rliable>=1.0.8",
     "matplotlib>=3.7",
 ]
+# rliable is deliberately NOT listed: rliable.library imports arch, which fails on
+# pandas 3.x, and we run pandas 3. IQM and the stratified bootstrap are ~30 lines of
+# numpy in dc.analysis.aggregate, cross-checked against rliable where it does import.
+# For that cross-check: pip install "pandas<3" rliable
 dev = [
     "pytest>=7.4",
 ]

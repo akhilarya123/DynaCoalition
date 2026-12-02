@@ -27,6 +27,9 @@ agent:
 
 train:
   gamma: 0.99
+  # The 200-step limit is a truncation, not a terminal state (packages respawn), so
+  # the TD target bootstraps through it. Architecture.md Section 7 explains why.
+  bootstrap_on_timeout: true
   lr: 0.0005
   grad_clip: 10.0
   target_tau: 0.005          # soft Polyak, identical for every method

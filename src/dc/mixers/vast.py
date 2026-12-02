@@ -31,9 +31,10 @@ constructs it from a dotted path; the constructor keyword names it passes
 (``n_agents``, ``state_dim``) are an ASSUMPTION about ``qmix.py`` to confirm.
 
 ``forward`` mirrors ``coalition_mix`` (Architecture.md Section 8) so the
-training loop can call either: ``(q_sel, h, x, s, p, *, detach, temperature)``
-returning ``(Q_tot, S, aux)``. ``h``, ``x``, ``detach`` and ``temperature`` are
-accepted and ignored. ``S`` is ``(B, T, N, K+1)`` one-hot with column 0 empty,
+training loop can call either: ``(q_sel, h, x, s, p, *, gt, mask, detach,
+temperature)`` returning ``(Q_tot, S, aux)``. ``h``, ``x``, ``gt``, ``mask``,
+``detach`` and ``temperature`` are accepted and ignored (``gt`` and ``mask``
+exist because CoalitionMix forwards them to its membership provider). ``S`` is ``(B, T, N, K+1)`` one-hot with column 0 empty,
 so the evaluator can read assignments from it like from any other method.
 """
 
@@ -90,8 +91,9 @@ class VASTSpatial(_Base):  # type: ignore[misc]
         mixer = resolve(base)(n_agents=spec.k_slots, state_dim=spec.state_dim, **(base_kwargs or {}))
         return cls(spec, mixer, **kwargs)
 
-    def forward(self, q_sel: Any, h: Any, x: Any, s: Any, p: Any, *,
-                detach: bool = False, temperature: float = 1.0) -> tuple[Any, Any, dict[str, Any]]:
+    def forward(self, q_sel: Any, h: Any, x: Any, s: Any, p: Any, *, gt: Any = None,
+                mask: Any = None, detach: bool = False,
+                temperature: float = 1.0) -> tuple[Any, Any, dict[str, Any]]:
         S = self.provider.forward(p=p, k_slots=self.spec.k_slots)
         values = subteam_values(S, q_sel)  # (B, T, K)
         q_tot = self.mixer(values, s)  # (B, T, 1)

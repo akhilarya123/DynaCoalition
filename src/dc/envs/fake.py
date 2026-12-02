@@ -100,9 +100,13 @@ class FakeTransportEnv:
 
         Never actions or utilities (``Architecture.md`` Section 3).
         Padded or truncated to ``spec.x_dim`` so the spec stays authoritative.
+
+        The offset is ``package - agent``, the same sign ``dc.envs.transport``
+        uses, so a provider that reads it (NearestPackageProvider) behaves
+        identically on fake and real data.
         """
         vel = np.diff(pos, axis=1, prepend=pos[:, :1])
-        delta = pos[:, :, :, None, :] - pkg[:, :, None, :, :]
+        delta = pkg[:, :, None, :, :] - pos[:, :, :, None, :]
         dist = np.linalg.norm(delta, axis=-1)
         nearest = dist.argmin(axis=-1)
         offset = np.take_along_axis(delta, nearest[..., None, None], axis=3).squeeze(3)
@@ -142,7 +146,7 @@ class FakeTransportEnv:
         t1 = t + 1
 
         pos, pkg = self._rollout_positions(b, t1)
-        gt = self._contact_labels(pos, pkg)[:, :t]
+        gt = self._contact_labels(pos, pkg)  # observation-like: T+1 labels
         x = self._agent_features(pos, pkg)
 
         if ragged and t > 2:

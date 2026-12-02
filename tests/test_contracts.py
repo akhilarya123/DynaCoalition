@@ -65,6 +65,8 @@ def test_observation_keys_carry_one_extra_step() -> None:
     batch = env.sample_batch(batch_size=2, horizon=8, backend="numpy")
     assert batch["obs"].shape[1] == 9
     assert batch["rewards"].shape[1] == 8
+    # the oracle reads gt on the target side too, so it needs the final state's label
+    assert batch["gt_coalitions"].shape[1] == 9
 
 
 def test_batch_is_reproducible_from_the_seed() -> None:

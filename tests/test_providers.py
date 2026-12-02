@@ -39,7 +39,7 @@ def _inputs(spec=N12, seed=0, backend="numpy"):
         x=batch["agent_features"][:, :-1],
         h=None,
         s=batch["state"][:, :-1],
-        gt=batch["gt_coalitions"],
+        gt=batch["gt_coalitions"][:, :-1],  # gt is now T+1; align it with p
         mask=batch["mask"],
     )
 
@@ -52,7 +52,7 @@ def _all_providers():
         "grid": GridProvider(),
         "random_iid": RandomProvider(mode="iid"),
         "random_ep": RandomProvider(mode="episode"),
-        "nearest": NearestPackageProvider(offset_sign=-1),  # fake.py stores agent - package
+        "nearest": NearestPackageProvider(),  # fake.py now stores package - agent, like the real env
     }
 
 
@@ -277,7 +277,7 @@ def test_nearest_caps_at_k_groups():
 def test_nearest_matches_ground_truth_on_contact_agents_in_the_fake_env():
     """Fake packages are points, so nearest-by-centre equals the contact label."""
     inp = _inputs(seed=2)
-    S = NearestPackageProvider(offset_sign=-1).forward(k_slots=N12.k_slots, **inp)
+    S = NearestPackageProvider().forward(k_slots=N12.k_slots, **inp)
     contact = inp["gt"] > 0
     scores = [
         adjusted_rand_index(inp["gt"][b, t][contact[b, t]], S[b, t].argmax(-1)[contact[b, t]])

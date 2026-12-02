@@ -15,11 +15,25 @@ Section 7 slices ``q_online[:, 1:]``, which needs one extra step to bootstrap
 from. Both the table and this module now say:
 
 * **Observation-like keys** (``obs``, ``state``, ``positions``,
-  ``agent_features``, ``avail_actions``) have length **T + 1**.
-* **Transition keys** (``actions``, ``rewards``, ``dones``, ``mask``,
-  ``gt_coalitions``) have length **T**.
+  ``agent_features``, ``avail_actions``, ``gt_coalitions``) have length **T + 1**.
+* **Transition keys** (``actions``, ``rewards``, ``dones``, ``mask``) have
+  length **T**.
 
 So a batch holds T transitions and the T+1 states they run between.
+
+``gt_coalitions`` is observation-like because the Oracle control reads it on
+the *target* side as well, over states 1..T, which needs a label for the final
+state (akhil.md, question 8).
+
+Termination
+-----------
+``dones`` marks the 200-step time limit, which is a **truncation, not a
+terminal state**: packages respawn, so the task never really ends. The TD
+target therefore bootstraps through it rather than zeroing the future value --
+otherwise we would teach the network that the world ends at step 200, for a
+clock the agent cannot observe. Nothing in VMAS transport is ever truly
+terminal; if a task with real terminals is added later, it needs its own
+``terminated`` key.
 """
 
 from __future__ import annotations
@@ -115,9 +129,10 @@ _FIELDS: dict[str, tuple[tuple[Any, ...], tuple[str, ...]]] = {
     "positions": (("B", "T1", "N", 2), ("float",)),
     "agent_features": (("B", "T1", "N", "x_dim"), ("float",)),
     "avail_actions": (("B", "T1", "N", "n_actions"), ("float", "int", "bool")),
+    # observation-like too: the oracle needs a label for the target state (question 8)
+    "gt_coalitions": (("B", "T1", "N"), ("int",)),
     # transition-like: length T
     "actions": (("B", "T", "N", 1), ("int",)),
-    "gt_coalitions": (("B", "T", "N"), ("int",)),
     "rewards": (("B", "T", 1), ("float",)),
     "dones": (("B", "T", 1), ("float", "bool")),
     "mask": (("B", "T", 1), ("float", "bool")),

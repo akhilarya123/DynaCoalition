@@ -417,7 +417,7 @@ def rollout_to_batch(env: TransportEnv, horizon: int, action_fn=None) -> dict[st
         gt.append(data["gt_coalitions"])
     batch = {k: torch.stack(v, dim=1) for k, v in obs_like.items()}  # (B, T+1, ...)
     batch["actions"] = torch.stack(acts, dim=1)
-    batch["gt_coalitions"] = torch.stack(gt[:-1], dim=1)  # label of the state each action was taken in
+    batch["gt_coalitions"] = torch.stack(gt, dim=1)  # (B, T+1): observation-like, per akhil.md q8
     batch["rewards"] = torch.stack(rews, dim=1)
     batch["dones"] = torch.stack(dones, dim=1)
     batch["mask"] = torch.ones_like(batch["rewards"])

@@ -130,9 +130,11 @@ q_next  = q_target[:, 1:].gather(-1, a_star).squeeze(-1)    # target evaluates
 Q_tot, S, aux = coalition_mix(q_sel, h[:, :-1], x[:, :-1], s[:, :-1], p[:, :-1], detach=detach, temperature=T)
 with torch.no_grad():
     Q_next, _, _ = target_coalition_mix(q_next, h_tgt[:, 1:], x[:, 1:], s[:, 1:], p[:, 1:], detach=False, temperature=T)
-y = r + gamma * (1 - done) * Q_next
+y = r + gamma * Q_next          # NO (1 - done): see "Time limits" below
 L_td = (((Q_tot - y.detach()) ** 2) * mask).sum() / mask.sum()
 ```
+
+**Time limits (why there is no `(1 − done)`).** Packages respawn, so nothing in transport is ever truly terminal: the episode stops only because we cut it at 200 steps. Zeroing the future value there would train the network to believe the world ends at step 200, for a clock the agent cannot observe, and with γ = 0.99 that error propagates back through much of the episode. So **the target bootstraps through the time limit** (Pardo et al., 2018). `dones` stays in the batch as a truncation marker for bookkeeping and masking. If a task with real terminal states is added later (the optional SMAC extension), it needs its own `terminated` flag and the target becomes `r + γ·(1 − terminated)·Q_next`.
 
 **Schedules (defaults, to tune):**
 - ε anneals from 1.0 down to about 0.05.
@@ -147,8 +149,13 @@ L_td = (((Q_tot - y.detach()) ** 2) * mask).sum() / mask.sum()
 ## 8. Interfaces (to agree at the first sync)
 
 ```python
-def coalition_mix(q_sel, h, x, s, p, *, detach: bool, temperature: float):
-    """Returns (Q_tot [B,T,1], S [B,T,N,K+1], aux) where aux = {"W": W, "m": m, "z": z}."""
+def coalition_mix(q_sel, h, x, s, p, *, gt=None, mask=None, detach: bool, temperature: float):
+    """Returns (Q_tot [B,T,1], S [B,T,N,K+1], aux) where aux = {"W": W, "m": m, "z": z}.
+
+    gt and mask are forwarded to the membership provider. Only the Oracle
+    control reads gt; the learned graph net and every other provider ignore it.
+    Mixers that own their assignment (VAST-spatial) accept and ignore both.
+    """
 
 def compute_structure_loss(S, W, mask, *, cap: float, betas: dict) -> dict:
     """Returns {"cut": ..., "cap": ..., "sharp": ..., "temp": ..., "total": ...}."""
@@ -161,12 +168,12 @@ def compute_structure_loss(S, W, mask, *, cap: float, betas: dict) -> dict:
 | `obs` | (B, **T+1**, N, obs_dim) | Agent inputs |
 | `state` | (B, **T+1**, state_dim) | Global state for the mixer |
 | `positions` | (B, **T+1**, N, 2) | For W |
-| `agent_features` | (B, **T+1**, N, x_dim) | x |
+| `agent_features` | (B, **T+1**, N, x_dim) | x; the nearest-package offset is `package − agent` |
 | `avail_actions` | (B, **T+1**, N, A) | All ones in VMAS transport |
+| `gt_coalitions` | (B, **T+1**, N) int | 0 = no contact, k = in contact with package k. Observation-like, because the Oracle control reads it on the target side too |
 | `actions` | (B, T, N, 1) int | Chosen actions |
-| `gt_coalitions` | (B, T, N) int | 0 = no contact, k = in contact with package k |
 | `rewards` | (B, T, 1) | Shared team reward |
-| `dones` | (B, T, 1) | Terminal flags |
+| `dones` | (B, T, 1) | **Truncation** flag: the 200-step limit, not a terminal state (see Section 7) |
 | `mask` | (B, T, 1) | Real steps |
 
 `src/dc/contracts.py` is the executable version of this table: `validate_batch(batch, spec)` enforces every shape, dtype and range above, and `src/dc/envs/fake.py` emits batches that satisfy it. If the two ever disagree, fix the code to match this table or change both together.
@@ -211,7 +218,7 @@ def compute_structure_loss(S, W, mask, *, cap: float, betas: dict) -> dict:
 - [ ] `y.detach()` is used, and the target is computed under `no_grad`.
 - [ ] Double Q is correct: the online network chooses and the target network evaluates.
 - [ ] No off-by-one between t and t+1 slices.
-- [ ] (1 − done) zeroes the future value at terminal steps.
+- [ ] The target bootstraps through the 200-step limit — **no** `(1 − done)` factor, since the limit is a truncation, not a terminal state (Section 7). Only a real `terminated` flag may zero the future value.
 - [ ] GRU hidden states are reset at the start of each episode, for both online and target networks.
 - [ ] The target copy includes the graph network, w-head, g, g_bg, and b.
 - [ ] The detach covers Q_k, the background, m_k, and z_k (everything uses S_mix).
