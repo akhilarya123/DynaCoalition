@@ -142,6 +142,7 @@ class StubTransportEnv:
         done = torch.full((self.num_envs, 1), float(done_flag), device=self.device)
         info = {
             "delivered_now": n_del,
+            "delivered_mask": delivered,  # (E, M), same as the real env
             "delivered_total": self.delivered.clone(),
             "truncated": done.clone(),  # time limit only, like the real env
         }

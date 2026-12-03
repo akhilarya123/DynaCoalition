@@ -100,7 +100,10 @@ class Trainer:
         h = self.agent.init_hidden(env.num_envs, self.device)
 
         obs_like = {k: [data[k]] for k in OBS_KEYS}
-        actions, rewards, dones, deliveries = [], [], [], []
+        actions, rewards, dones = [], [], []
+        # Per episode, not pooled: each env runs its own episode, so a record
+        # must carry only its own deliveries.
+        deliveries: list[list[list[int]]] = [[] for _ in range(env.num_envs)]
         delivered_total = torch.zeros(env.num_envs, device=self.device)
 
         for t in range(self.spec.episode_limit):
@@ -114,11 +117,19 @@ class Trainer:
             for key in obs_like:
                 obs_like[key].append(data[key])
 
-            now = info.get("delivered_now")
-            if now is not None:
-                delivered_total = info.get("delivered_total", delivered_total)
-                if float(now.sum()) > 0:
-                    deliveries.append([t, float(now.sum())])
+            delivered_total = info.get("delivered_total", delivered_total)
+            # delivered_mask is (E, M) and names WHICH package was delivered, which
+            # the regroup-after-delivery criterion needs (akhil.md q7). Fall back
+            # to the count if an env only reports delivered_now.
+            mask_now = info.get("delivered_mask")
+            if mask_now is not None and bool(mask_now.any()):
+                for env_i, pkg in mask_now.nonzero(as_tuple=False).tolist():
+                    deliveries[env_i].append([t, int(pkg)])
+            elif mask_now is None:
+                now = info.get("delivered_now")
+                if now is not None:
+                    for env_i in (now > 0).nonzero(as_tuple=False).flatten().tolist():
+                        deliveries[env_i].append([t, -1])  # -1: package identity unknown
 
         batch = {k: torch.stack(v, dim=1) for k, v in obs_like.items()}
         batch["actions"] = torch.stack(actions, dim=1)
@@ -243,7 +254,7 @@ class Trainer:
                         assignments=assignments[i].numpy(),
                         gt_coalitions=gt[i].to("cpu").numpy(),
                         in_contact=(gt[i] > 0).to("cpu").numpy(),
-                        meta={"deliveries": extras["deliveries"]},
+                        meta={"deliveries": extras["deliveries"][i]},
                     ),
                     self.logger.run_dir,
                 )

@@ -156,7 +156,9 @@ activemq-data/
 .env
 .envrc
 .venv
-env/
+# Anchored to the repo root on purpose: a bare "env/" also matched configs/env/,
+# so the tuned physics configs were silently never committed.
+/env/
 venv/
 ENV/
 env.bak/
