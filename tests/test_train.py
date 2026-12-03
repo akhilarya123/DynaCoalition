@@ -376,3 +376,77 @@ def test_target_networks_track_the_online_ones_slowly(tmp_path):
     ]
     tau = cfg["train"]["target_tau"]
     assert all(m == pytest.approx(10.0 * tau, abs=1e-4) for m in moved)
+
+
+# -- checkpointing -----------------------------------------------------------
+
+
+@needs_torch
+def test_a_run_can_be_stopped_and_resumed(tmp_path):
+    """Pause/resume must restore weights, optimizer state and the step counter."""
+    import torch
+
+    from dc.envs.stub import StubTransportEnv
+    from dc.train.loop import Trainer
+
+    cfg = _tiny_cfg(tmp_path)
+    spec = spec_from_config(cfg)
+
+    def make():
+        return Trainer(cfg, spec, StubTransportEnv(spec, num_envs=2, seed=0), run_root=str(tmp_path))
+
+    first = make()
+    batch, _ = first.rollout(first.env, epsilon=1.0)
+    first.buffer.add_batch(batch)
+    for _ in range(3):
+        first.learn(first.buffer.sample(2))
+    first.env_step = 4242
+    path = first.save_checkpoint()
+    assert path.exists()
+
+    second = make()
+    assert not torch.allclose(  # a fresh trainer starts somewhere else
+        next(iter(second.agent.parameters())), next(iter(first.agent.parameters()))
+    )
+    assert second.resume() is True
+    assert second.env_step == 4242
+    for a, b in zip(first.agent.parameters(), second.agent.parameters()):
+        assert torch.allclose(a, b)
+    for a, b in zip(first.target_mixer.parameters(), second.target_mixer.parameters()):
+        assert torch.allclose(a, b)
+    assert second.clock.seconds >= 0.0
+
+
+@needs_torch
+def test_resume_is_a_no_op_without_a_checkpoint(tmp_path):
+    from dc.envs.stub import StubTransportEnv
+    from dc.train.loop import Trainer
+
+    cfg = _tiny_cfg(tmp_path)
+    spec = spec_from_config(cfg)
+    trainer = Trainer(cfg, spec, StubTransportEnv(spec, num_envs=2, seed=0), run_root=str(tmp_path))
+    assert trainer.resume() is False and trainer.env_step == 0
+
+
+@needs_torch
+def test_a_resumed_run_continues_the_metrics_file(tmp_path):
+    import csv
+
+    from dc.envs.stub import StubTransportEnv
+    from dc.train.loop import Trainer
+
+    cfg = _tiny_cfg(tmp_path)
+    spec = spec_from_config(cfg)
+    env = lambda: StubTransportEnv(spec, num_envs=2, seed=0)  # noqa: E731
+
+    first = Trainer(cfg, spec, env(), run_root=str(tmp_path))
+    first.run()
+    rows_before = len(list(csv.DictReader(open(first.logger.metrics_path))))
+    assert first.checkpoint_path.exists(), "a finished run must leave a checkpoint"
+
+    second = Trainer(cfg, spec, env(), run_root=str(tmp_path))
+    assert second.resume() and second.env_step == first.env_step
+    second.run(total_env_steps=first.env_step + 2 * spec.episode_limit)
+
+    rows_after = len(list(csv.DictReader(open(second.logger.metrics_path))))
+    assert rows_after > rows_before, "resumed run should append, not truncate"

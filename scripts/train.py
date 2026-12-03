@@ -41,6 +41,12 @@ def main() -> None:
     p.add_argument("--device", default=None)
     p.add_argument("--run-root", default=None)
     p.add_argument("--stub", action="store_true", help="use the steppable stub env, not VMAS")
+    p.add_argument("--eval-every", type=int, default=None, help="env steps between evaluations")
+    p.add_argument(
+        "--resume",
+        action="store_true",
+        help="continue from the run's latest checkpoint instead of starting over",
+    )
     args = p.parse_args()
 
     cfg = load_config(args.base, args.env, args.algo)
@@ -48,6 +54,8 @@ def main() -> None:
         cfg.setdefault("train", {})["total_env_steps"] = args.total_env_steps
     if args.num_envs is not None:
         cfg.setdefault("train", {})["num_envs"] = args.num_envs
+    if args.eval_every is not None:
+        cfg.setdefault("eval", {})["every_env_steps"] = args.eval_every
     cfg["seed"] = args.seed
 
     set_seed(args.seed)
@@ -78,6 +86,11 @@ def main() -> None:
     run_root = args.run_root or cfg.get("run_dir", "experiments")
     trainer = Trainer(cfg, spec, env, eval_env=eval_env, device=device, run_root=run_root)
     print(f"[dc] {trainer.logger.run_id} -> {trainer.logger.run_dir}  (device={device}, envs={num_envs})")
+    if args.resume:
+        if trainer.resume():
+            print(f"[dc] resumed from {trainer.checkpoint_path} at {trainer.env_step:,} env steps")
+        else:
+            print(f"[dc] no checkpoint at {trainer.checkpoint_path}; starting from scratch")
     trainer.run()
     print(f"[dc] done: {trainer.env_step} env steps in {trainer.clock.seconds:.1f}s of training")
 

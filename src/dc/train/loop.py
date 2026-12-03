@@ -28,7 +28,7 @@ import torch.nn as nn
 from dc.contracts import OBS_KEYS, ContractError, EnvSpec, EvalRecord
 from dc.eval.evaluator import write_record
 from dc.train.config import build_component
-from dc.train.logging import RunLogger, TrainClock, run_id_for
+from dc.train.logging import RunLogger, TrainClock, run_id_for  # noqa: F401  (TrainClock: resume)
 from dc.train.replay import EpisodeReplay
 from dc.train.schedules import schedules_from_config
 from dc.train.targets import double_q_target
@@ -285,6 +285,64 @@ class Trainer:
             row["k_eff"] = float((S[..., 1:].sum(dim=2) > 1e-3).float().sum(dim=-1).mean())
         return self.logger.log(**row)
 
+    # -- checkpointing -----------------------------------------------------
+
+    @property
+    def checkpoint_path(self):
+        return self.logger.run_dir / "checkpoints" / "latest.pt"
+
+    def state_dict(self) -> dict[str, Any]:
+        return {
+            "env_step": self.env_step,
+            "agent": self.agent.state_dict(),
+            "mixer": self.mixer.state_dict(),
+            "target_agent": self.target_agent.state_dict(),
+            "target_mixer": self.target_mixer.state_dict(),
+            "optimizer": self.opt.state_dict(),
+            "clock_seconds": self.clock.seconds,
+            "torch_rng": torch.get_rng_state(),
+            "buffer_rng": self.buffer._rng.bit_generator.state,
+        }
+
+    def save_checkpoint(self):
+        """Write ``checkpoints/latest.pt``, atomically.
+
+        Called at every evaluation. A 2-hour run that dies at 1h59m with no
+        checkpoint is two hours gone, and the full grid is ~33 machine-hours,
+        so this is insurance rather than a convenience. It also makes a run
+        pausable: stop it whenever, resume where it left off.
+
+        The replay buffer is deliberately NOT saved -- it is ~380 MB at N=12,
+        which would dominate the checkpoint. On resume the buffer refills from
+        fresh collection, so a resumed run sees a briefly smaller buffer than
+        an uninterrupted one. That is the one way resume is not bit-identical.
+        """
+        path = self.checkpoint_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        torch.save(self.state_dict(), tmp)
+        tmp.replace(path)  # atomic: a crash mid-write cannot corrupt latest.pt
+        return path
+
+    def resume(self) -> bool:
+        """Load ``checkpoints/latest.pt`` if present. Returns whether it did."""
+        path = self.checkpoint_path
+        if not path.exists():
+            return False
+        state = torch.load(path, map_location=self.device, weights_only=False)
+        self.agent.load_state_dict(state["agent"])
+        self.mixer.load_state_dict(state["mixer"])
+        self.target_agent.load_state_dict(state["target_agent"])
+        self.target_mixer.load_state_dict(state["target_mixer"])
+        self.opt.load_state_dict(state["optimizer"])
+        self.env_step = int(state["env_step"])
+        self.clock = TrainClock(initial=float(state.get("clock_seconds", 0.0)))
+        if "torch_rng" in state:
+            torch.set_rng_state(state["torch_rng"].cpu().to(torch.uint8))
+        if "buffer_rng" in state:
+            self.buffer._rng.bit_generator.state = state["buffer_rng"]
+        return True
+
     # -- the loop ----------------------------------------------------------
 
     def run(self, total_env_steps: int | None = None) -> dict[str, Any]:
@@ -294,7 +352,7 @@ class Trainer:
 
         every = int(self.eval_cfg.get("every_env_steps", 10_000))
         batch_episodes = int(self.train_cfg.get("batch_episodes", 32))
-        next_eval, last_stats = 0, {}
+        next_eval, last_stats = self.env_step, {}  # self.env_step is non-zero when resuming
 
         while self.env_step < total:
             with self.clock:  # collection and learning are billed; evaluation is not
@@ -311,6 +369,7 @@ class Trainer:
 
             if self.env_step >= next_eval:
                 self.evaluate()
+                self.save_checkpoint()
                 next_eval += every
 
         self.logger.write_summary(

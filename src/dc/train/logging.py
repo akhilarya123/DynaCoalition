@@ -35,8 +35,8 @@ def run_id_for(algo: str, n_agents: int, seed: int) -> str:
 class TrainClock:
     """Wall clock that runs during training and pauses during evaluation."""
 
-    def __init__(self) -> None:
-        self._total = 0.0
+    def __init__(self, initial: float = 0.0) -> None:
+        self._total = float(initial)  # non-zero when resuming from a checkpoint
         self._started: float | None = None
 
     def __enter__(self) -> "TrainClock":

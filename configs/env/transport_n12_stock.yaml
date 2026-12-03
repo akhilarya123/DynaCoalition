@@ -1,0 +1,34 @@
+# SYNC A ATTEMPT 3 (Abhishek): STOCK VMAS reward constants.
+# Stock VMAS transport uses shaping_factor 100 and no collision penalty; both of ours
+# were our own additions (decisions/abhishek.md Section 3.7). Delivery bonus kept at 25
+# because our variant respawns packages, which stock does not.
+# Tests whether a cleaner gradient alone gets QMIX off the floor. Config-only, so it
+# needs nothing from Akhil; the potential-extension run (Section 3.9) waits on him.
+#
+# Physics are Akhil's config B (decisions/akhil.md Section 4.2), chosen from a
+# measured probe: 3 pushers are 2.2x faster than 2 and 4x faster than 1, which
+# is the "1-2 agents move it slowly, 3 clearly faster" the plan asks for. The
+# defaults inside transport.py are the untuned placeholders the probe ruled
+# out, so this file must be passed for any real run.
+#
+# RECONSTRUCTED by Abhishek from akhil.md after the original was lost to a
+# .gitignore rule (see decisions/abhishek.md Section 5.4). Akhil to confirm.
+env:
+  target: dc.envs.transport:TransportEnv
+  n_agents: 12
+  n_packages: 4          # M = N/3
+  obs_dim: 16            # 4 + 6k, with k = obs_k_packages
+  state_dim: 66          # 4N + 4M + 2
+  x_dim: 7               # position, velocity, nearest-package offset, distance
+  n_actions: 5           # stay, up, down, left, right
+  episode_limit: 200
+  physics:
+    obs_k_packages: 2    # partial observability: the two nearest packages
+    agent_u_multiplier: 2.0
+    package_mass: 3.0
+    package_friction: 0.93   # the threshold knob: k*u must beat friction*mass
+    shaping_factor: 100.0    # stock VMAS value
+    delivery_bonus: 25.0     # ours, for the respawn variant
+    collision_penalty: 0.0   # stock VMAS has no collision term
+# K = N/2 = 6 coalition slots plus background, via dc.contracts.k_slots_for.
+k_slots: null
