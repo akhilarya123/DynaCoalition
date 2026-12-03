@@ -238,6 +238,53 @@ you called them placeholders. An alternative worth considering is clipping shapi
 progress, do not punish regress), which keeps the dense signal without the deceptive trap, but that
 one does touch `transport.py`.
 
+### 3.7 What the VMAS paper says about Transport (read it before tuning anything else)
+
+After attempt 2 failed I went to the source instead of turning more dials. Two things, both
+verified rather than recalled.
+
+**1. Stock VMAS transport (`.venv/.../vmas/scenarios/transport.py`), which we forked:**
+
+- `shaping_factor = 100`. Ours was 10, and my retune took it to 1. Both are far below stock.
+- **No collision penalty.** That term is ours, and it cost about 8 return per episode.
+- **No delivery bonus.** Reward is purely the shaping difference; a package on the goal simply
+  stops contributing. Our bonus is a reasonable addition for the respawn variant, but it is ours.
+- VMAS ships a `HeuristicPolicy` for this task: a "dribble" controller that positions each agent
+  *behind* the package relative to the goal, then pushes. That is the reference solution, and
+  close to the scripted baseline you are building.
+
+**2. The VMAS paper (Bettini et al., 2022), Section 5, Figure 4a — Transport:**
+
+> "In the Transport environment, only IPPO is able to learn the optimal policy. This is because the
+> other models, which have centralized components, have an input space consisting of the
+> concatenation of all the agents' observations. Consequently, centralized architectures fail to
+> generalize in environments requiring a high initial exploration like this one, where there is a
+> high variance in possible joint states."
+
+Read that carefully, because it describes us:
+
+- The algorithms they benchmarked were **CPPO, MAPPO, IPPO, HetIPPO and a heuristic**. No QMIX,
+  VDN or IQL appears anywhere in their Transport results.
+- **CPPO and MAPPO failed**, and the stated reason is *having a centralized component*. QMIX's
+  mixer is a centralized component conditioned on the global state. So is ours. The paper's named
+  failure mode is our architectural family.
+- Their budget was **400 iterations x 60,000 interactions = 24 million env steps**. Our Sync A runs
+  were 512k: about **2%** of the reference budget, on a scenario where centralized methods failed
+  even at 100%.
+
+Separately, BenchMARL's published VMAS results cover Navigation, Sampling and Balance but **not**
+Transport, and report Q-learning methods (IQL, VDN, QMIX) as suboptimal against actor-critic ones
+on the scenarios they did run.
+
+**What this means.** Our Sync A failure is mostly not a reward-tuning bug. We picked the one VMAS
+scenario the literature flags as hard for exactly our method family, and ran it at 2% of the
+reference budget. More dial-turning on `collision_penalty` was never going to close that gap.
+
+**The useful reframing:** we do not need to *solve* Transport. The research question is whether
+Full beats Detached, which is a relative comparison. The bar is "both variants learn enough to be
+told apart", not "optimal policy". That is a much lower bar than the paper's, and it is the bar we
+should design the next attempt against.
+
 ---
 
 ## 4. What I changed in your files
