@@ -285,6 +285,58 @@ Full beats Detached, which is a relative comparison. The bar is "both variants l
 told apart", not "optimal policy". That is a much lower bar than the paper's, and it is the bar we
 should design the next attempt against.
 
+### 3.8 Ceiling measurement: the environment is fine, and my §3.6 diagnosis was wrong
+
+I ported VMAS's own `HeuristicPolicy` (the "dribble" controller: stand behind the package, opposite
+the goal, then push) to our five discrete actions and measured it. `scripts/heuristic_ceiling.py`,
+16 episodes, N = 12, M = 4:
+
+| reward config | policy | return | packages/ep | best | contact% |
+|---|---|---|---|---|---|
+| stock-like (100 / 0 / 0) | **dribble** | **+216.6** | **2.38** | 4 | 57.7% |
+| stock-like (100 / 0 / 0) | naive | −173.5 | 0.06 | 1 | 89.9% |
+| stock-like (100 / 0 / 0) | still | 0.00 | 0.00 | 0 | 0% |
+| stock + our bonus (100 / 0 / 25) | dribble | +276.0 | 2.38 | 4 | 57.7% |
+| attempt 1 (10 / 0.01 / 5) | dribble | +25.6 | 2.38 | 4 | 57.7% |
+| attempt 2 (1 / 0 / 25) | dribble | +61.5 | 2.38 | 4 | 57.7% |
+
+**Your environment is fine.** A competent policy delivers 2.38 of 4 packages per episode and
+sometimes all 4. The physics you tuned support the behaviour we want.
+
+**I was wrong in §3.6** when I wrote that "doing nothing is optimal under the current reward".
+Doing nothing beats *naive approaching*, but it loses badly to competent play, in **every** reward
+config including the original one — dribble earns +25.6 even at 10/0.01/5. The reward was never
+inverted. What is actually true:
+
+> Competent play scores hugely. Standing still scores zero. **Approaching a package without getting
+> behind it first scores badly negative.** Random exploration only ever produces the third, so the
+> gradient points away from engaging at all, and the policy settles on standing still.
+
+That is a *deceptive reward*, not a broken one, and it is exactly what the VMAS paper means by an
+environment "requiring a high initial exploration" (§3.7). The intermediate behaviour that
+exploration can actually reach is punished, and the good behaviour is far away in policy space.
+
+Note also that dribble has **lower** contact (57.7%) than naive (89.9%) while delivering 40x more.
+"Agents touching packages" is not the signal; "agents on the correct side of packages" is.
+
+**What follows for the fix.** Retuning constants cannot solve this, because the ordering is already
+correct at every setting I tried. Three things that address the actual problem:
+
+1. **Stock constants, `shaping_factor: 100`, `collision_penalty: 0`** — not because the ordering
+   changes, but because it maximises the signal-to-noise of the gradient once learning starts
+   (+276 vs 0 vs −172 is far easier to learn from than +25 vs 0 vs −26).
+2. **Clip shaping at zero** (reward goalward progress, do not punish regress). Under stock
+   constants naive scores −173 purely from shaping; clipped, it would score ≥ 0 while dribble stays
+   above +216. That converts "approaching is punished" into "approaching is neutral, pushing
+   goalward pays", which is precisely the gradient exploration needs. **One line in your
+   `reward()`, and it is your call.**
+3. **A curriculum**: spawn packages near the goal at first so short pushes deliver and the bonus is
+   actually sampled, then move them out. `EXPERIMENT_PLAN.md` §1 already sanctions this.
+
+**For you specifically:** `scripts/heuristic_ceiling.py` is the scripted pushing baseline you said
+you were building — take it, delete yours, or replace mine, whichever you prefer. It also gives us
+a "Heuristic" reference line for the final figures, which is what the VMAS paper plots.
+
 ---
 
 ## 4. What I changed in your files
