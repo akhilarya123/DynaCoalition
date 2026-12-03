@@ -95,6 +95,20 @@ class QMixer(nn.Module):
 For VAST you build it with `n_agents=spec.k_slots`, which is what your `build` already does.
 `base_kwargs` reaches the two keyword-only options above.
 
+**Shipped (commit `4b8d321`) and verified against your code.** `n_agents` means *number of
+inputs*, not literally agents, which is what lets one class serve both the flat baseline (N
+utilities) and VAST-spatial (K sub-team values). Two tests in `tests/test_mixers.py` build
+`VASTSpatial` through your `build_vast_spatial` with the real `QMixer` and run it end to end:
+`test_vast_spatial_builds_with_the_real_qmixer` checks it mixes over `k_slots`, and
+`test_vast_spatial_runs_end_to_end_and_stays_monotone` checks shapes, that `S` rows sum to 1, and
+that `dQ_tot/dq_i >= 0` through your sub-team pooling. **Your question 9 is closed; nothing in
+`vast.py` needs to change.**
+
+Design notes, in case they matter to you: both hypernetwork weight matrices go through `abs` and
+the activation is ELU, so the mixer is monotone in every input (that is the IGM guarantee). The
+biases are deliberately *not* constrained — only weights have to be non-negative — so `V(s)` can
+shift `Q_tot` freely, including negative. There is a test pinning each of those.
+
 ### 3.2 `dc.mixers.coalition_mix:CoalitionMix`
 
 ```python
@@ -125,6 +139,25 @@ Two refinements:
 - **`wall_clock_s` is cumulative *training* seconds** — collection plus learning, **excluding**
   evaluation and record dumping. Otherwise the overhead table would measure our eval I/O (which
   dumps records for methods that have memberships and not for QMIX) rather than the method itself.
+
+### 3.4 Flat baselines are wrapped, not special-cased (new decision)
+
+There are two mixer shapes in the codebase, and the training loop should not have to know which
+one it is holding:
+
+- **value mixers** — `(values (B, T, n), state) -> (B, T, 1)`: `QMixer`, `VDNMixer`, and the one
+  VAST builds internally over K sub-teams.
+- **coalition mixers** — `(q_sel, h, x, s, p, *, gt, mask, detach, temperature) -> (Q_tot, S, aux)`:
+  `CoalitionMix` and your `VASTSpatial`.
+
+A central `if algo == "qmix"` in `loop.py` is exactly the dispatch `work_division.md` forbids, so
+instead `dc/mixers/flat.py` adapts a value mixer to the coalition-mixer call:
+`build_flat(spec, base="dc.mixers.qmix:QMixer")`. `configs/algo/qmix.yaml` and `vdn.yaml` follow
+the same dotted-path convention as your five.
+
+**It reports `S = None`**, meaning "this method has no memberships", which is how the loop knows to
+write `assignments = -1` into the dumped records — the convention from your question 5 that keeps
+QMIX's ARI and switch cells empty instead of a misleading zero.
 
 ---
 
@@ -187,9 +220,13 @@ numpy 2.5.5 — a newer stack than you tested on):
 
 ## 7. My open items
 
-- **Not yet written:** `rnn_agent.py`, `qmix.py`, `vdn.py`, `coalition_mix.py`, `graph_net.py`,
-  `losses/structure.py`, `train/{loop,replay,targets,schedules,logging}.py`, `scripts/train.py`.
-  `qmix.py` and `vdn.py` come first, since VAST-spatial is blocked on them.
+- **Written:** `qmix.py`, `vdn.py`, `flat.py` (+ `configs/algo/{qmix,vdn}.yaml`, `test_mixers.py`).
+- **Not yet written:** `rnn_agent.py`, `train/{replay,targets,schedules,logging,loop}.py`,
+  `scripts/train.py`, then `graph_net.py`, `coalition_mix.py`, `losses/structure.py`.
+- **Order change:** I am driving at **Sync A before building CoalitionMix**. The go/no-go asks
+  whether anything can learn on the chosen physics, and until that is answered the coalition mixer
+  has nowhere to run. QMIX + agent + replay + loop on the real env is work we need anyway (QMIX is
+  a required baseline) and it exercises your env, your evaluator and my logging in one pass.
 - **Not yet decided:** the training budget per run (after the throughput benchmark), the overhead
   threshold (1.5× vs 2.0×), evaluation episodes (16 vs 32), and the reward constants — all still
   open in `EXPERIMENT_PLAN.md` §10.
@@ -200,8 +237,13 @@ numpy 2.5.5 — a newer stack than you tested on):
 
 ## Update log
 
-- **Answers (this entry):** answered questions 1–14; decided bootstrap-through-timeout and the T+1
+- **Answers (`40b3906`):** answered questions 1–14; decided bootstrap-through-timeout and the T+1
   `gt_coalitions` contract change; fixed the offset-sign mismatch in `fake.py`; dropped `rliable`
   from the `analysis` extra; set the `run_id` and `wall_clock_s` conventions and the per-machine
   experiment roots. Five edits in Akhil's files (§4). Full suite green apart from one flaky test
   of his.
+- **Mixers (`4b8d321`):** `QMixer` (monotone hypernetwork, `abs` weights, free bias), `VDNMixer`
+  (parameter-free sum), and `dc.mixers.flat` adapting both to the coalition-mixer call (§3.4), plus
+  two algo yamls and 16 tests. **Question 9 closed:** VAST-spatial is verified end to end against
+  the real `QMixer`, so Akhil is unblocked. 181 tests passing. Decided to reach Sync A before
+  building CoalitionMix (§7).
