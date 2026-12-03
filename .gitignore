@@ -234,3 +234,4 @@ wandb/
 outputs/
 experiments/**/*.pt
 experiments/**/videos/
+experiments/**/eval/

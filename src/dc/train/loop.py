@@ -195,6 +195,17 @@ class Trainer:
             stats["k_eff"] = float((S[..., 1:].sum(dim=2) > 1e-3).float().sum(dim=-1).mean())
         return stats
 
+    def updates_for(self, env_steps_collected: int) -> int:
+        """How many gradient steps to take after collecting ``env_steps_collected``.
+
+        Expressed as a rate per 1000 env steps rather than "once per round", so
+        the update-to-data ratio does not silently change with ``num_envs``. At
+        128 parallel envs a round is 25,600 env steps: one update per round
+        would be ~20 gradient steps in a 500k-step run, and nothing would learn.
+        """
+        rate = float(self.train_cfg.get("updates_per_1k_steps", 4.0))
+        return max(1, int(round(env_steps_collected / 1000.0 * rate)))
+
     def _schedule(self, name: str, default: float) -> float:
         sched = self.schedules.get(name)
         return default if sched is None else sched(self._progress())
@@ -290,11 +301,13 @@ class Trainer:
                 epsilon = self._schedule("epsilon", 0.05)
                 batch, _ = self.rollout(self.env, epsilon)
                 self.buffer.add_batch(batch)
-                self.env_step += int(batch["mask"].shape[0]) * self.spec.episode_limit
+                collected = int(batch["mask"].shape[0]) * self.spec.episode_limit
+                self.env_step += collected
 
-                if len(self.buffer) >= batch_episodes:
-                    sample = self.buffer.sample(batch_episodes, device=self.device)
-                    last_stats = self.learn(sample)
+                for _ in range(self.updates_for(collected)):
+                    if len(self.buffer) < batch_episodes:
+                        break
+                    last_stats = self.learn(self.buffer.sample(batch_episodes, device=self.device))
 
             if self.env_step >= next_eval:
                 self.evaluate()

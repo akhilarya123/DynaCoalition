@@ -1,0 +1,73 @@
+seed: 0
+device: auto
+run_dir: experiments
+env:
+  target: dc.envs.transport:TransportEnv
+  n_agents: 12
+  n_packages: 4
+  obs_dim: 16
+  state_dim: 66
+  x_dim: 7
+  n_actions: 5
+  episode_limit: 200
+  physics:
+    obs_k_packages: 2
+    agent_u_multiplier: 2.0
+    package_mass: 3.0
+    package_friction: 0.93
+    shaping_factor: 10.0
+    delivery_bonus: 5.0
+    collision_penalty: 0.01
+k_slots: null
+agent:
+  target: dc.agents.rnn_agent:RNNAgent
+  hidden_dim: 64
+train:
+  gamma: 0.99
+  bootstrap_on_timeout: true
+  lr: 0.0005
+  grad_clip: 10.0
+  target_tau: 0.005
+  buffer_episodes: 1000
+  batch_episodes: 32
+  updates_per_1k_steps: 4.0
+  total_env_steps: 500000
+  num_envs: 128
+eval:
+  every_env_steps: 10000
+  episodes: 16
+  greedy: true
+  dump_records: true
+schedules:
+  epsilon:
+    start: 1.0
+    end: 0.05
+    anneal_frac: 0.5
+  temperature:
+    start: 1.0
+    end: 0.3
+    anneal_start_frac: 0.8
+  beta_sharp:
+    start: 0.001
+    end: 0.05
+    anneal_start_frac: 0.8
+losses:
+  beta_cut: 0.01
+  beta_cap: 0.1
+  beta_temp: 0.01
+  cap: 4.0
+affinity:
+  sigma: 0.5
+  knn: 6
+logging:
+  metrics_file: metrics.csv
+  summary_file: summary.json
+  log_every_env_steps: 1000
+name: qmix
+mixer:
+  target: dc.mixers.flat:build_flat
+  args:
+    base: dc.mixers.qmix:QMixer
+    base_kwargs:
+      mixing_embed_dim: 32
+      hypernet_embed: 64
