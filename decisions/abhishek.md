@@ -186,6 +186,58 @@ in it that touch anything you own:
 So the trainer-to-evaluator-to-analysis handoff works end to end. What it has **not** seen yet is a
 run on your real VMAS env, which is the next step and needs the physics configs (§5.4).
 
+### 3.6 Sync A: the first attempt FAILED, and the cause is the reward, not the method
+
+**Run:** QMIX, N = 12, seed 0, 512k env steps, 128 envs, 13 min
+(`experiments/gpu/qmix_n12_s0`). Result: packages delivered stayed at ~0 (best eval 0.12, mean of
+the last five evals 0.013) and return got *worse* over training, −2.34 → −4.90.
+
+**My side is not the cause.** The TD loss converged to 0.006, the gradients are healthy, and the
+learner found the optimum of the reward it was given. Here is that optimum:
+
+| policy | return | packages |
+|---|---|---|
+| scripted "go to your nearest package" | **−22.53** | 0.25 |
+| random | −0.06 | 0.00 |
+| **do nothing** | **0.00** | 0.00 |
+| QMIX after 512k steps | −7.05 | 0.00 |
+
+**Doing nothing is the best policy under the current reward constants**, and QMIX spent 512k steps
+correctly learning its way towards it. Note the scripted policy reaches **87.8% agent-steps in
+contact**, so this is not an exploration or physics-reachability problem: agents find packages
+easily, then get punished for it.
+
+Where the −22.5 comes from, measured by turning each term off:
+
+- **−8 from the collision penalty.** Agents crowding one package touch each other constantly, at
+  0.01 per overlapping pair per step. You flagged this in your §3.2 ("slightly discourages the
+  behaviour we want... It is small, but flagged"). It is not small; it is roughly 1.6 deliveries'
+  worth per episode.
+- **−14 from progress shaping.** Naive pushing moves packages in whatever direction agents happen
+  to arrive from, which is usually not towards the goal, and `shaping_factor=10` makes that
+  expensive. This one is not a bug — shaping is correctly penalising bad pushing — but it makes
+  "never touch a package" a deep local optimum that epsilon-greedy cannot climb out of.
+
+**What makes engaging pay** (scripted vs. do-nothing, same probe):
+
+| shaping | collision | bonus | scripted | still | engaging pays? |
+|---|---|---|---|---|---|
+| 10.0 | 0.01 | 5.0 | −22.53 | 0.00 | no (current) |
+| 10.0 | 0.0 | 5.0 | −14.41 | 0.00 | no |
+| 3.0 | 0.0 | 25.0 | **+1.55** | 0.00 | yes |
+| 1.0 | 0.0 | 25.0 | **+4.68** | 0.00 | yes |
+| 1.0 | 0.0 | 50.0 | **+10.93** | 0.00 | yes |
+
+**My recommendation:** `collision_penalty: 0.0`, `shaping_factor: 1.0`, `delivery_bonus: 25.0`.
+That keeps a dense progress signal (so it is not a pure sparse-reward task) while making delivery
+dominate, and it clears the minimum bar: a policy that engages with packages must beat one that
+stands still. These are constants in `configs/env/*.yaml`, so no code of yours changes.
+
+This is your call as the environment owner — they are your `EXPERIMENT_PLAN.md` §10 open item and
+you called them placeholders. An alternative worth considering is clipping shaping at zero (reward
+progress, do not punish regress), which keeps the dense signal without the deceptive trap, but that
+one does touch `transport.py`.
+
 ---
 
 ## 4. What I changed in your files
@@ -297,3 +349,11 @@ numpy 2.5.5 — a newer stack than you tested on):
   analysis loader. Lowered `buffer_episodes` from 5000 to 1000 after costing the memory. New ask:
   push the env physics configs (§5.4). Remaining before Sync A: those configs, then QMIX on real
   VMAS at N=12.
+- **Sync A attempt 1 — FAILED, cause identified (§3.6):** fixed the `.gitignore` rule and
+  reconstructed both env configs; wired `delivered_mask` through (and fixed deliveries being pooled
+  across parallel envs); fixed the update-to-data ratio, which was one gradient step per collection
+  round and would have been ~20 updates in a 500k run at 128 envs; added `scripts/benchmark.py`
+  (627 env steps/s at N=12, so 500k steps is ~13 min). Then ran QMIX for 512k steps: it did not
+  learn, because under the current reward constants **doing nothing is optimal**. The training loop
+  is exonerated (TD loss converged; the scripted policy reaches 87.8% contact). Reward retune
+  proposed in §3.6, pending Akhil.
