@@ -325,13 +325,54 @@ correct at every setting I tried. Three things that address the actual problem:
 1. **Stock constants, `shaping_factor: 100`, `collision_penalty: 0`** — not because the ordering
    changes, but because it maximises the signal-to-noise of the gradient once learning starts
    (+276 vs 0 vs −172 is far easier to learn from than +25 vs 0 vs −26).
-2. **Clip shaping at zero** (reward goalward progress, do not punish regress). Under stock
-   constants naive scores −173 purely from shaping; clipped, it would score ≥ 0 while dribble stays
-   above +216. That converts "approaching is punished" into "approaching is neutral, pushing
-   goalward pays", which is precisely the gradient exploration needs. **One line in your
-   `reward()`, and it is your call.**
+2. **Extend the shaping potential so that "get behind the package" pays.** This is the one that
+   addresses the actual problem, and §3.9 explains why this form and not the obvious alternative.
 3. **A curriculum**: spawn packages near the goal at first so short pushes deliver and the bonus is
-   actually sampled, then move them out. `EXPERIMENT_PLAN.md` §1 already sanctions this.
+   actually sampled, then move them out. `EXPERIMENT_PLAN.md` §1 already sanctions this, and it
+   changes no reward code at all.
+
+### 3.9 Why we extend the potential instead of clipping the shaping
+
+My first instinct was to clip shaping at zero — reward goalward progress, stop punishing regress.
+**That would have been a mistake**, and it is worth writing down why, because the reasoning decides
+the shape of any future reward change we make.
+
+**What our shaping is today.** `progress = (previous_shaping - shaping).sum()` with
+`shaping = dist(package, goal) * factor`. That is exactly `Φ(s') - Φ(s)` for the state potential
+`Φ(s) = -Σ_k dist(package_k, goal) * factor`. It is **potential-based** shaping, the form that Ng,
+Harada and Russell (1999) prove leaves the optimal policy unchanged. Around any loop in state space
+the potential differences telescope to zero, so no amount of circling earns free reward; only net
+progress pays. (We use `Φ(s') - Φ(s)` rather than `γΦ(s') - Φ(s)`, leaving a tiny `(1-γ)Φ(s')`
+bias. Stock VMAS does the same and it is universally ignored.)
+
+**What clipping would break.** `max(0, Φ(s') - Φ(s))` is not a potential difference, so the
+guarantee is gone and the telescoping argument dies: push a package goalward (+), shove it back
+(0 instead of −), push again (+). Net displacement zero, reward unbounded.
+
+**And our environment makes that exploit attractive rather than merely possible**, because
+delivering respawns the package at a random location that may be far away. Oscillating one nearby
+package could beat delivering it. We would have written a reward whose optimum is "jiggle a package
+forever, never deliver", and QMIX is demonstrably good at finding the optimum of whatever we
+actually write down (see §3.6).
+
+**The fix that keeps the guarantee.** Make the potential richer rather than the shaping asymmetric:
+
+```
+Φ(s) = −w₁ · Σ_k dist(package_k, goal) − w₂ · Σ_i dist(agent_i, hit_pos_i)
+```
+
+where `hit_pos_i` is the point just behind agent *i*'s nearest package, opposite the goal — the
+same quantity `scripts/heuristic_ceiling.py` computes for the dribble controller. Every term is a
+function of state alone, so the shaping stays `Φ(s') − Φ(s)`, stays potential-based, and the
+optimal policy provably does not move. No farming exploit exists.
+
+But it supplies exactly the missing gradient: "get on the correct side of a package" now pays
+continuously, instead of paying only once an agent is already competent enough to move the package
+goalward. That is the exploration problem addressed without changing what optimal means.
+
+`w₂` should start well below `w₁`, so positioning is a hint and delivery remains the objective.
+Being a potential, it cannot change the optimum whatever `w₂` is — but a large `w₂` would still
+slow learning by making the hint louder than the task.
 
 **For you specifically:** `scripts/heuristic_ceiling.py` is the scripted pushing baseline you said
 you were building — take it, delete yours, or replace mine, whichever you prefer. It also gives us
@@ -456,3 +497,10 @@ numpy 2.5.5 — a newer stack than you tested on):
   learn, because under the current reward constants **doing nothing is optimal**. The training loop
   is exonerated (TD loss converged; the scripted policy reaches 87.8% contact). Reward retune
   proposed in §3.6, pending Akhil.
+- **Ceiling + reward theory (§3.8, §3.9):** ported VMAS's dribble heuristic to our discrete actions
+  (`scripts/heuristic_ceiling.py`): it delivers 2.38 of 4 packages per episode, so the environment
+  is solvable and Akhil's physics are fine. Corrected §3.6 — the reward was never inverted;
+  competent play wins in every config, and only the *intermediate* behaviour exploration can reach
+  is punished. Replaced my clipped-shaping proposal with extending the shaping potential, which
+  keeps Ng et al.'s policy-invariance guarantee; clipping would have created a farmable cycle that
+  respawn makes attractive.
