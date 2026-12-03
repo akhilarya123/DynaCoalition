@@ -3,38 +3,73 @@
 For Abhishek. This explains what I built, why I made each choice, and which parts need
 your input. Everything here is about the files I own (environment, physics, evaluator, controls, VAST).
 I have **not** edited any shared file (`contracts.py`, `fake.py`, `base.yaml`,
-`pyproject.toml`, `device.py`, `seeding.py`).
+`pyproject.toml`, `device.py`, `seeding.py`). Abhishek made five small edits in *my* files and a few in shared ones
+in response to my earlier questions; section 1 lists them so nothing is a surprise.
 
-**Status:** Sets 1, 3 and 5 are done; Set 2 (physics) is done as far as a probe can take it; Set 4 is done
-**except VAST-spatial**, which is written but blocked on `mixers/qmix.py` (section 6). Last full run on my M1
-before Set 5: 129 passed, 0 skipped. Set 5 adds 38 tests (expect 167 passed, or 166 plus one skip if `rliable` will not
-import, see section 7.2). The analysis was built and checked in a sandbox against synthetic data only; no real
-`metrics.csv` has been seen yet.
+**Status:** Sets 1 to 5 are done, including VAST-spatial (unblocked by `abhishek.md`). All 14 original questions are
+answered. What I changed in response (RNG isolation, `delivered_mask`, a flaky-test fix, a VAST smoke test) is in
+section 1.2 and is **not yet run on a machine with torch**: my sandbox cannot install it, so the first real check is
+yours. Abhishek's last report (WSL2, torch 2.15, pandas 3.1.2): my side passes apart from one flaky test, now fixed.
+Nothing has been trained yet; Sync A (does anything learn?) is next and is waiting on his training loop.
 
 *This file is updated after every set. See the update log at the end.*
 
 ---
 
-## 1. Read this first: what I need from you
+## 1. Where we stand with Abhishek
 
-These are the interfaces and decisions that touch your code. Everything else is internal to my side.
+### 1.1 The 14 questions: all answered
 
-| # | Question or action | My proposal | Why it matters |
-|---|---|---|---|
-| 1 | **Env step API.** `contracts.py` defines the sampled batch but not how the env is stepped. | `TransportEnv(spec, num_envs, device, seed, **physics)`, `reset()`, `step(actions[E,N])` (details in section 3.1) | Your collector and replay buffer consume this. Please confirm or change it before you build against it. |
-| 2 | **How does your loader pass `env.physics`?** | `TransportEnv(spec, **cfg.env.physics)` | The physics constants live in `configs/env/transport_n*.yaml` under `env.physics`, not as flat keys. |
-| 3 | **Time limit: terminal or bootstrap?** | `done` is the 200-step limit only (packages respawn, so nothing else ends an episode). `info["truncated"]` carries the same flag. | `Architecture.md` §11 says `(1 - done)` zeroes the future value. That treats a timeout as a true terminal state. Your call, but please decide it deliberately. |
-| 4 | **Dumping eval records.** | Call `dc.eval.evaluator.write_record(record, run_dir)` from your eval loop (section 5.1). | It is the only thing the trainer imports from my side. |
-| 5 | **`assignments` for methods without memberships (QMIX, VDN).** | Fill the array with `-1`. | Then their ARI and switch cells stay empty instead of showing a misleading 0. |
-| 6 | **Who writes `metrics.csv`?** | Your `logging.py` writes the trainer columns. My tool fills `ari_contact`, `ari_all`, `switch_rate` afterwards and never overwrites your values. | Two writers on one file would conflict. |
-| 7 | **Delivery events in records (optional).** | Put `meta["deliveries"] = [[step, package_idx], ...]` in each `EvalRecord`. | Needed only for the "regroup within 10 steps after a delivery" criterion. The env already reports `info["delivered_now"]` each step. |
-| 8 | **`gt_coalitions` has T entries, but the oracle needs T+1.** The target-side oracle call (states 1..T) has no label for the last step. | Make `gt_coalitions` observation-like, `(B, T+1, N)`. Touches `contracts.py` (`_FIELDS`), `fake.py`, `test_contracts.py` and the `Architecture.md` §8 table. My `rollout_to_batch` already produces T+1 labels. If you would rather not change the contract, the oracle can reuse `gt[T-1]` for the last step (wrong at that one step only). | Without this the Oracle control is slightly inexact on the target network. |
-| 9 | **`qmix.py` interface for VAST-spatial.** I do not have your file. | I assumed `QMixer(n_agents=K, state_dim=..., **kwargs)` with `forward(values (B,T,K), state (B,T,state_dim)) -> (B,T,1)`. | VAST is blocked until I see the real signature (section 6). |
-| 10 | **How does `CoalitionMix` take an external `S`?** And the loader convention. | Providers are called keyword-only: `forward(p=, x=, h=, s=, gt=, k_slots=, mask=)`, aligned with the other inputs (`[:, :-1]` online, `[:, 1:]` target). My algo yamls assume `membership.target(**args)` and `mixer.target(spec, **args)`. | Controls only work if `CoalitionMix` accepts an injected provider instead of always building its graph net. |
-| 11 | **Sign of the nearest-package offset differs between `fake.py` and the env.** | `fake.py` stores `agent - package`; `transport.py` stores `package - agent`. `NearestPackageProvider` takes `offset_sign` (+1 default for the real env, -1 for fake), so no shared file needs to change. | Only a trap if someone runs the nearest control on the fake env with the default. |
-| 12 | **What the analysis assumes about `metrics.csv`** (section 7.3). | `algo` strings exactly `qmix, vdn, vast_spatial, poscluster, random_s, nearest, detached, full, oracle`; Full and Detached run on the **same seeds**; `run_id` unique per run; `wall_clock_s` is **cumulative** seconds since the run started; all seeds evaluate at the same `env_step`s; `grad_gnn_td` is logged for Full only, `mean_max_membership` and `k_eff` for Full and Detached. | Pairing, the overhead table and the diagnostics all break silently if these do not hold. Please confirm or correct each. |
-| 13 | **`rliable` in the `analysis` extra of `pyproject.toml`.** | I do not import it (section 7.2). It is harmless to leave listed, but `rliable.library` does not import on pandas 3.x. I would leave `pyproject.toml` alone, or pin `pandas<3` if anyone wants the cross-check. | Shared file, so I did not touch it. |
-| 14 | **Do the Mac runs and your runs share a `metrics.csv` root?** | The loader takes a list of files, run dirs or roots, so keeping them in separate roots is fine. | Overhead ratios are only valid within one machine, so mixing machines in one table would mislead. |
+| # | Topic | Resolution |
+|---|---|---|
+| 1 | Env step API | Accepted as written. Synchronous full-length episodes also simplify his replay buffer (no ragged padding outside the fake env). |
+| 2 | Physics kwargs | `TransportEnv(spec, num_envs, device, seed, **cfg.env.physics)`. |
+| 3 | Time limit | **Bootstrap through the 200-step limit**: no `(1 - done)` factor. `dones` stays as a truncation marker; `Architecture.md` §7 and §11 updated. I agree (section 1.3). |
+| 4 | Dumping records | `write_record(record, run_dir)` stays the only thing the trainer imports from my side. |
+| 5 | `-1` assignments | Accepted. His flat baselines report `S = None`, which tells the loop to write `-1`. |
+| 6 | `metrics.csv` ownership | Accepted. His `logging.py` writes trainer columns via `blank_metrics_row`; my tool fills ARI and switch rate. |
+| 7 | Delivery events | He will emit `meta["deliveries"]`. `delivered_now` is only a count, so I added `delivered_mask` (section 1.2). |
+| 8 | `gt_coalitions` T+1 | **Done.** `contracts.py`, `fake.py`, `test_contracts.py` and `Architecture.md` §8 changed; callers align `gt[:, :-1]` online and `gt[:, 1:]` on the target side. |
+| 9 | `qmix.py` interface | **Closed.** `QMixer(n_agents, state_dim, *, mixing_embed_dim=32, hypernet_embed=64, hypernet_layers=2)`; `build_vast_spatial` works unchanged. His tests build VAST with the real mixer. |
+| 10 | Loader convention | Confirmed: `membership.target(**args)`, `mixer.target(spec, **args)`. `CoalitionMix.forward` also passes `gt` and `mask`, so `VASTSpatial.forward` now accepts and ignores them. |
+| 11 | Offset sign | Fixed at the source: `fake.py` now stores `package - agent`, like `transport.py`. `offset_sign=+1` (default) is right everywhere; the flag stays as an escape hatch. |
+| 12 | `metrics.csv` assumptions | Confirmed. Refinements: `run_id = {algo}_n{N}_s{seed}`, and `wall_clock_s` is cumulative **training** seconds, excluding evaluation and record dumping. My synthetic data deliberately uses a `synth_` prefix; the analysis never parses `run_id`. |
+| 13 | `rliable` | Removed from the `analysis` extra (pandas 3.1.2 breaks `rliable.library`). To cross-check, install it with `pandas<3`. |
+| 14 | `metrics.csv` roots | `experiments/gpu/<run_id>/` for his runs, `experiments/mac/<run_id>/` for mine. Overhead ratios never mix machines. |
+
+Abhishek's five edits in my files: `transport.py` (`torch.stack(gt[:-1])` became `torch.stack(gt)`), `vast.py`
+(`forward` accepts `gt` and `mask`), and `tests/test_providers.py` (`gt` sliced `[:, :-1]`; two `offset_sign=-1`
+calls back to the default). His note on my `test_analysis.py` flakiness was correct and is fixed below.
+
+### 1.2 What I did in response (this round)
+
+| Item | What changed | Status |
+|---|---|---|
+| **Env RNG stream** (his §5.1) | The env owns a `torch.Generator` seeded from `seed`. Respawns draw from it directly. Reset layouts, which VMAS draws from torch's *global* RNG, run inside a forked global-RNG block seeded from that generator, then the global state is restored. | New tests written; **not run yet** |
+| **A hidden side effect, removed** | `make_env(seed=...)` made VMAS call `torch.manual_seed(seed)` on the **global** RNG when the env was built. The env no longer passes `seed` to VMAS. **If any code relied on constructing the env to seed torch, it must call `set_seed` itself.** | See 1.4 |
+| **`delivered_mask`** (his §5.2) | `info["delivered_mask"]` is an `(E, M)` bool, True at column `k` when package `k` was delivered this step. Package `k` corresponds to ground-truth label `k + 1`. `delivered_now` (count) is unchanged. | Asserted in the delivery test |
+| **Flaky test** | `test_load_metrics_round_trips_a_root_of_runs` took an arbitrary `glob` result and then named that same run again, so the loader correctly raised "duplicate". It now uses explicit paths. The loader was right; the test was wrong. | Fixed |
+| **VAST smoke test** | `tests/test_vast_smoke.py` trains `VASTSpatial` (real `QMixer`, grid and k-means) with a linear agent on fake-env batches: the loss must fall by 20% and gradients must reach both the agent and the mixer. This was the open "done when" for Set 4. | Written; **not run yet** |
+
+### 1.3 Decisions of his that I agree with
+
+- **Bootstrap through the time limit (his §2.1).** Respawning packages mean nothing ever really ends, and `t` is not in
+  the observation, so zeroing the value at step 200 would give identical states different targets for a reason the
+  policy cannot see. This is the standard treatment of time limits. My env needs no change: `info["truncated"]` still
+  marks the limit, and the T+1 convention already supplies the state to bootstrap from.
+- **`gt_coalitions` is observation-like (his §2.2).** The right moment for a contract change is before any run exists.
+  The oracle is the ceiling reference and should not be silently wrong on the last step of every episode.
+
+### 1.4 What I need from Abhishek
+
+- **Run `tests/test_env_contract.py` first.** Four new tests check that layouts and respawns ignore the global RNG and
+  that the env never touches it. That last claim is the one most likely to surprise me: VMAS might draw global
+  randomness somewhere I did not read. A failure there is useful information, not a catastrophe.
+- **Check the seeding order in the training loop** (the hidden side effect above). The paired Full/Detached comparison
+  needs both variants to initialise networks identically, so `set_seed` must run before the networks are built and must
+  not depend on the env having been constructed.
+- **No new questions from me.** The open items are his: the training budget, the overhead threshold (1.5x vs 2.0x),
+  evaluation episodes (16 vs 32), and the reward constants, all still open in `EXPERIMENT_PLAN.md` §10.
 
 ---
 
@@ -72,7 +107,7 @@ stay importable without torch.
 
 ## 3. The environment
 
-### 3.1 API (proposed, needs your sign-off)
+### 3.1 API (agreed)
 
 ```python
 env = TransportEnv(spec, num_envs=128, device="cpu", seed=0, **physics)
@@ -84,12 +119,13 @@ data, reward, done, info = env.step(actions)      # actions: (E, N) ints in [0, 
   `positions`, `agent_features`, `avail_actions`) plus `gt_coalitions`. Shapes follow
   `Architecture.md` §8 minus the batch/time dims, so they are `(E, N, ...)`.
 - `reward` and `done` are `(E, 1)`.
-- `info` has `delivered_now` (E,), `delivered_total` (E,) and `truncated` (E, 1).
+- `info` has `delivered_now` (E,) count, `delivered_total` (E,), `delivered_mask` (E, M) bool (package `k` is
+  gt label `k + 1`) and `truncated` (E, 1). `truncated` marks the time limit; it is **not** a terminal state (section 1.1, #3).
 - **All envs run synchronous 200-step episodes and reset together.** `done` is true for every
   env on the same step. `step` raises if you call it after the limit without `reset()`.
 - `rollout_to_batch(env, horizon)` in `transport.py` shows the T / T+1 packing and is what the tests use.
   Observation-like keys get T+1 entries. `actions`, `rewards`, `dones`, `mask` get T.
-  `gt_coalitions` gets T entries: the label of the state each action was taken in.
+  `gt_coalitions` is observation-like too, so it gets T+1 entries (contract change agreed in section 1.1, #8).
 - The wrapper checks `spec` against the env and raises `ContractError` on any mismatch
   (`obs_dim`, `state_dim`, `x_dim=7`, `n_actions=5`).
 - Device: I develop and test on CPU. `device.py` keeps MPS opt-in, and I never use it for the env.
@@ -104,7 +140,8 @@ data, reward, done, info = env.step(actions)      # actions: (E, N) ints in [0, 
 | **State** | Agent pos+vel, package pos+vel, goal pos. `state_dim = 4N + 4M + 2` (66 at N=12, 130 at N=24) | The `state_dim=24` in `base.yaml` was a placeholder, so I set it per env in my yaml. |
 | **Agent features `x`** | position (2), velocity (2), offset to the nearest package (2), distance to it (1) = 7 | Matches `x_dim=7` and `Architecture.md` (never actions or utilities). The offset is `package - agent`. Note: `fake.py` uses the opposite sign, which is harmless since nothing compares them. |
 | **`avail_actions`** | All ones | As the contract says for VMAS transport. |
-| **Episode end** | Time limit only; `max_steps=None` in VMAS and the wrapper owns the counter | Packages respawn, so there is no natural terminal. See question 3 in section 1. |
+| **Episode end** | Time limit only; `max_steps=None` in VMAS and the wrapper owns the counter | Packages respawn, so there is no natural terminal. The training target **bootstraps** through the limit (section 1.1, #3). |
+| **Env randomness** | Own `torch.Generator` seeded from `seed`; reset layouts run in a forked global-RNG block seeded from it; global RNG restored afterwards. VMAS is no longer given `seed`. | Two paired runs must see identical layouts however many random numbers the networks use. Unverified until the new tests run (section 1.4). |
 | **Where game logic runs** | VMAS `post_step()`: progress, delivery, respawn | `post_step` runs after physics and before observations are built, so observations never show a stale package after a delivery. |
 | **Delivery** | Package *centre* inside the goal circle (radius 0.15) | Deterministic and easy to test. Slightly stricter than VMAS's box-vs-circle overlap. |
 | **Respawn** | Delivered package jumps to a random valid spot and its velocity, rotation and spin are zeroed. Rejection sampling over 16 candidates: not near the goal, not overlapping other packages. Agents are ignored. | Forces coalitions to re-form inside an episode. If no candidate is valid (rare) it falls back to the first one, which could overlap something. I did not measure how rare. |
@@ -174,6 +211,7 @@ Per evaluation episode, build an `EvalRecord` and call `write_record(record, run
 - `gt_coalitions` (T, N) int: from the env's `data["gt_coalitions"]` at each of the T steps (the T states the actions were taken in, not the final T+1 state).
 - `in_contact` (T, N) bool: `gt_coalitions > 0`.
 - `episode_return`, `packages_delivered` (the env's `info["delivered_total"]` at the last step), plus run identifiers.
+  Optional: `meta["deliveries"]`. With `info["delivered_mask"]` each delivery can now be keyed by package index.
 
 File layout: `<run_dir>/eval/step_<9-digit env_step>/ep_<3-digit idx>.npz`, no pickles, numpy only.
 
@@ -197,7 +235,7 @@ Afterwards: `python -m dc.eval.evaluator experiments/<run_id>`. It takes a fract
 
 ### 5.3 Not done
 
-- **"Regroup within 10 steps after a delivery"** (in ≥ 80% of events) is not implemented. It needs delivery events and a precise definition of "regroup". See question 7 in section 1.
+- **"Regroup within 10 steps after a delivery"** (in ≥ 80% of events) is not implemented. It needs a precise definition of "regroup". The delivery events are now available (`delivered_mask`, section 1.2), so the data is no longer the blocker.
 - No `summary.json` writer yet; its schema is not defined anywhere.
 
 ---
@@ -220,13 +258,13 @@ paths are covered by gated tests that I could not run in my sandbox (section 8).
 
 | Control | What I chose | Why / trade-off |
 |---|---|---|
-| **Oracle** | One-hot of `gt`: label `k` goes to slot `k`, label 0 to background. Slots `M+1..K` stay empty. `check=True` validates the label range (costs a device sync; set `False` in the hot loop). | K = N/2 > M = N/3 guarantees every package a slot. This is the ceiling control. See question 8 about T vs T+1 labels. |
+| **Oracle** | One-hot of `gt`: label `k` goes to slot `k`, label 0 to background. Slots `M+1..K` stay empty. `check=True` validates the label range (costs a device sync; set `False` in the hot loop). | K = N/2 > M = N/3 guarantees every package a slot. This is the ceiling control. `gt` is T+1 like the other state keys, so align it `[:, :-1]` online and `[:, 1:]` on the target side. |
 | **Position clustering** | Deterministic k-means per step: farthest-point init starting at agent 0, then 10 Lloyd steps, empty clusters keep their old centre. `mode="soft"` softens with an RBF over the centre distances (`tau=0.1`, **untuned**). Column 0 stays empty. | No RNG, so paired runs and tests are reproducible. Per-step clustering means slot *labels* can flicker between steps. That is harmless to the mixer (shared `g`) but inflates `switch_rate`; read `pair_flip_rate` alongside it. |
 | **Grid** | `GridProvider`: hard assignment to K fixed map regions, `grid_shape(K)` = most-square factorisation (6 -> 3x2, 12 -> 4x3). Arena `[-1, 1]^2`, outliers clamped into border cells. | Not in the original control list; added because VAST needs slots with a stable meaning (below). |
 | **Random S** | Dirichlet(alpha=1.0) over all K+1 columns, so background gets about 1/(K+1) of the mass like every slot. `mode="iid"` (default) draws fresh noise every step; `mode="episode"` draws once per episode so groups are random but static. | The plan says "random memberships (e.g., Dirichlet)". `iid` is pure noise; `episode` is closer to VAST's random sub-teams, so both are available. `alpha` is kept at 1.0 because float32 Dirichlet with tiny alpha can underflow. Torch path uses torch's *global* RNG (seed with `set_seed`); the numpy path has its own seeded generator. |
-| **Nearest package** | Providers get `x` but not package identity, so identity is recovered from geometry: `target = p + offset_sign * offset` is the nearest package's position, and agents share a group when their targets agree within `tol=1e-4`. Groups are numbered by their lowest-index member and capped at K. `radius` (default `None`) optionally sends far agents to background. | Needs no contract change. It reads `x` columns 4:6 (offset) and 6 (distance), which is a layout assumption. See question 11 for the sign trap. Nearest is by *centre* distance, whereas the ground-truth label uses *edge* distance, so the two can differ slightly in the real env. |
+| **Nearest package** | Providers get `x` but not package identity, so identity is recovered from geometry: `target = p + offset_sign * offset` is the nearest package's position, and agents share a group when their targets agree within `tol=1e-4`. Groups are numbered by their lowest-index member and capped at K. `radius` (default `None`) optionally sends far agents to background. | Needs no contract change. It reads `x` columns 4:6 (offset) and 6 (distance), which is a layout assumption. The sign convention now matches everywhere (section 1.1, #11). Nearest is by *centre* distance, whereas the ground-truth label uses *edge* distance, so the two can differ slightly in the real env. |
 
-### 6.3 VAST-spatial (partly done)
+### 6.3 VAST-spatial (done)
 
 - **What it is:** hard spatial sub-teams, sub-team value = plain sum of members' utilities, then QMIX over the K values.
   K = N/2 sub-teams, the same K as ours; that is my assumption, VAST itself does not fix K.
@@ -234,23 +272,24 @@ paths are covered by gated tests that I could not run in my sandbox (section 8).
   must mean the same thing at every step. A fixed grid cell does; a per-step k-means index is an arbitrary
   permutation. `assignment="kmeans"` is available. EXPERIMENT_PLAN §10 lists grid-vs-k-means as open; this is my
   recommendation, not a decision. Using k-means would likely handicap VAST for a reason unrelated to its idea.
-- **QMIX is injected**, so I neither edit nor assume the internals of your `qmix.py`. `VASTSpatial(spec, mixer)` takes
-  any module mapping `(values (B,T,K), state)` to `(B,T,1)`. `VASTSpatial.build(...)` (or the config-friendly
-  `build_vast_spatial`) resolves a dotted path and calls it with `n_agents=K, state_dim=...`, which is **my assumption
-  about your constructor** (question 9).
-- `forward` mirrors `coalition_mix`: `(q_sel, h, x, s, p, *, detach, temperature)` returning `(Q_tot, S, aux)`, with
-  `h, x, detach, temperature` ignored. It returns a one-hot `S` so the evaluator can read assignments like for any method.
+- **QMIX is injected** and resolved by `VASTSpatial.build` / `build_vast_spatial`, which call
+  `QMixer(n_agents=K, state_dim=...)`. The real constructor matches, so no change was needed.
+  `n_agents` means "number of inputs": it is K here and N for the flat baseline.
+- `forward` mirrors `CoalitionMix`: `(q_sel, h, x, s, p, *, gt, mask, detach, temperature)` returning `(Q_tot, S, aux)`,
+  with `h, x, gt, mask, detach, temperature` ignored. It returns a one-hot `S` so the evaluator reads assignments like for
+  any other method.
 - IGM still holds (non-negative sums into a monotone QMIX).
-- The mixer *does* have parameters, so unlike the providers it needs a target copy and a Polyak update.
-- **"Done when: VAST-spatial trains on the fake env" is NOT met.** It needs your `qmix.py` and your loop. Until then the
-  pooling math is tested (numpy) and the module is tested with a stand-in mixer (torch, gated).
+- The mixer has parameters, so unlike the providers it needs a target copy and a Polyak update.
+- **Evidence:** Abhishek's `tests/test_mixers.py` builds it with the real `QMixer` and checks shapes, that `S` rows sum
+  to 1, and `dQ_tot/dq_i >= 0`. My `tests/test_vast_smoke.py` adds that it *learns* (loss falls, gradients reach both the
+  agent and the mixer). It has not yet been trained inside the real loop.
 
 ### 6.4 Configs
 
 `configs/algo/{oracle,poscluster,random_s,nearest}.yaml` follow the dotted-path convention in `work_division.md`
 (membership target + `CoalitionMix` mixer). A test resolves every membership target in them and builds the provider.
 `vast_spatial.yaml` names `dc.mixers.vast:build_vast_spatial`. Whether your loader calls `target(**args)` for
-membership and `target(spec, **args)` for the mixer is my assumption (question 10). `detach` is irrelevant for the
+membership and `target(spec, **args)` for the mixer was confirmed by Abhishek (section 1.1, #10). `detach` is irrelevant for the
 controls, since nothing trains `S`; I left it `false`.
 
 ---
@@ -282,12 +321,12 @@ Everything made from `--synthetic` carries a SYNTHETIC watermark; those are inve
 | **Success criterion 1** | Met on a team size if the paired CI lies entirely above 0, for return or packages | A literal reading of the plan. Written to `success_criteria.csv/.md`. |
 | **Saturation flag** | At 50% of training: TD gradient below 0.1 of its peak so far **and** mean max membership at least 0.95. Parameters of `diagnostics_summary`. | **Heuristic thresholds that I picked**, not from the plan. They encode the Section 8 row "TD gradient collapses early and memberships go to 1 early". |
 | **Section 8 reading** | `null_result.md` suggests one of five readings per team size, in this order: environment problem, method bug, Full beats Detached, saturation, healthy null | **A suggestion for a human, not a verdict.** "QMIX learns" means at least 0.5 packages per episode (my threshold). It cannot see ARI between Full's and Detached's groupings (that needs the dumped records), so the healthy-null row says to check that separately. |
-| **Overhead** | Per run: last `wall_clock_s` / last `env_step`; median over seeds; ratio to QMIX at the same team size | Valid only within one machine, and only if `wall_clock_s` is cumulative (question 12). |
+| **Overhead** | Per run: last `wall_clock_s` / last `env_step`; median over seeds; ratio to QMIX at the same team size | Valid only within one machine, and only if `wall_clock_s` is cumulative training time (confirmed, section 1.1, #12). |
 | **Plot plumbing** | `matplotlib.figure.Figure` directly, no pyplot | No global backend state, so it works headless and in tests. |
 
 ### 7.3 What the analysis assumes about `metrics.csv` (for Abhishek)
 
-This is question 12. Concretely: `algo` is one of the nine names in that question (colours and labels key on them;
+Confirmed by Abhishek (section 1.1, #12). Concretely: `algo` is one of the nine names in that question (colours and labels key on them;
 unknown names still plot, in a neutral colour); `(n_agents, seed)` pairs Full with Detached, so they need the same
 seeds; one row per evaluation; empty cells for metrics a method cannot report (QMIX has no ARI); and the loader
 **rejects** columns outside `METRICS_COLUMNS` and duplicate `(run_id, env_step)` rows rather than guessing.
@@ -296,7 +335,7 @@ seeds; one row per evaluation; empty cells for metrics a method cannot report (Q
 
 - **Secondary success criteria are not automated.** The ARI figure draws the 0.5 target line, but there is no table for
   "at most 1 switch per agent per 50 steps while static" or "regroup within 10 steps after a delivery" (the latter needs
-  `meta["deliveries"]`, question 7).
+  `meta["deliveries"]`, which he will emit, now keyable by package index).
 - **No figure for "do reward-shaped groups differ from spatial clusters?"** and no ARI(Full, Detached). Both need the
   dumped evaluation records, not `metrics.csv`.
 - **The Section 2 analysis questions** ("when does reward shaping help": larger teams, more frequent respawns) need runs
@@ -325,13 +364,17 @@ seeds; one row per evaluation; empty cells for metrics a method cannot report (Q
   the analysis finds each **planted** scenario: a Full > Detached effect, a null, saturation, and an environment failure.
   Paired CIs are tighter than unpaired ones when seeds are shared, as designed.
 
+- **By Abhishek on his machine** (WSL2, Python 3.12, torch 2.15 cpu, pandas 3.1.2, numpy 2.5.5, a newer stack than I
+  tested on): my Sets 1 to 5 pass apart from the one flaky test (now fixed); my 9 torch-gated provider tests ran and
+  passed; the real VMAS env tests still pass after the T+1 change; `VASTSpatial` with the real `QMixer` passes his tests.
+
 **Not verified:**
+- **This round's changes** (section 1.2): RNG isolation, `delivered_mask`, and the VAST smoke test are written but have
+  not been run with torch. I could not install torch in my sandbox (it needs more disk than I have), so everything
+  torch-side in this round is checked by reading only.
 - **Set 5 on real data.** The synthetic curves are my invention, so layout, scale and the thresholds in section 7.2 have
   never met a real `metrics.csv`. Expect to retune the saturation thresholds and probably some axis choices.
-- **Set 4 torch paths.** 9 gated tests (numpy/torch parity for the deterministic providers, random S on torch, `VASTSpatial`
-  with a stand-in mixer) could not run in the sandbox. They are written against torch semantics I checked by reading, not by
-  running, so a first-run failure there is plausible.
-- **VAST-spatial with real QMIX, and in training.** Blocked (section 6.3).
+- **Any method inside the real training loop.** That loop does not exist yet.
 - Choice of `tau=0.1` for soft clustering and of the grid default; neither has been tuned or compared.
 - That QMIX (or anything) can learn on this physics. That is the Sync A go/no-go.
 - Reward constants. They are placeholders.
@@ -360,11 +403,15 @@ seeds; one row per evaluation; empty cells for metrics a method cannot report (Q
 
 ## 10. What comes next (my side)
 
-1. **Finish VAST-spatial** once I have `mixers/qmix.py` (questions 9 and 10), including a smoke run on the fake env.
-2. **Run the analysis on the first real `metrics.csv`** when you have one, and retune what the synthetic data could not
-   tell me (thresholds, axis ranges). Until then the analysis side is waiting on you.
-3. **Set 6: unpaired runs at N=12** on the M1 (VDN, random S, nearest, position clustering) once your training loop exists.
-4. Revisit the regroup-after-delivery metric if you add `meta["deliveries"]` (question 7).
+1. **Sync A support.** Abhishek is driving QMIX + agent + replay + loop on the real env before building `CoalitionMix`.
+   My part is making sure the env is not what stops anything learning. A scripted "walk to the nearest package and push it
+   to the goal" policy would show, without any learner, whether coordinated pushing delivers packages on the chosen
+   physics and what return and delivery counts the reward constants produce. That is a stronger pre-check than the physics
+   probe. Not started; I would do it next.
+2. **Set 6: unpaired runs at N=12** on the M1 (VDN, random S, nearest, position clustering). Needs his training loop.
+3. **Run the analysis on the first real `metrics.csv`** and retune what the synthetic data could not tell me (thresholds,
+   axis ranges).
+4. Define "regroup after a delivery" precisely and add it to the evaluator, now that deliveries can be keyed by package.
 
 ## 11. How to run and test my side
 
@@ -374,6 +421,7 @@ python -m dc.tools.physics_probe --u-mult 2.0 --masses 3 --frictions 0.93 1.27 -
 python -m dc.eval.evaluator experiments/<run_id>          # after eval records are dumped
 python -m pytest tests/test_providers.py -q -rs           # Set 4; torch-gated tests run only with torch
 python -m pytest tests/test_analysis.py -q -rs            # Set 5; about 20 s; needs pandas + matplotlib
+python -m pytest tests/test_env_contract.py tests/test_vast_smoke.py -q -rs   # new this round; needs torch + vmas
 python scripts/make_figures.py --synthetic --out figures/synthetic
 ```
 
@@ -392,3 +440,8 @@ Use `python -m pytest`, not bare `pytest`. On my machine bare `pytest` resolved 
   `test_providers.py`. New open questions 8 to 11. Added section 6; sections after it renumbered.
 - **Set 5 (analysis):** `aggregate.py`, `plots.py`, `synthetic.py`, `scripts/make_figures.py`, `test_analysis.py`. New open
   questions 12 to 14. Added section 7; sections after it renumbered. Found and avoided an `rliable`/pandas 3 import failure.
+- **Sync 1 (answers from `abhishek.md`):** all 14 questions resolved; agreed bootstrap-through-timeout and the T+1
+  `gt_coalitions` contract. Rewrote section 1 (questions became a record of resolutions). Added env RNG isolation (his
+  §5.1, extended to reset layouts and the VMAS global-seed side effect), `delivered_mask` (his §5.2), a fix for my flaky
+  `test_load_metrics_round_trips_a_root_of_runs`, and `tests/test_vast_smoke.py`. VAST-spatial is now complete. The new
+  torch-side tests have not been run yet.

@@ -38,6 +38,7 @@ def test_constructs_and_steps_at_n12(env12):
     data, reward, done, info = env12.step(_stay(env12))
     assert reward.shape == (E, 1) and done.shape == (E, 1)
     assert info["delivered_total"].shape == (E,)
+    assert info["delivered_mask"].shape == (E, 4) and not info["delivered_mask"].any()
 
 
 def test_constructs_and_steps_at_n24():
@@ -76,6 +77,9 @@ def test_delivery_counts_and_package_respawns(env12):
     _, reward, _, info = env12.step(_stay(env12))
     assert (info["delivered_now"] >= 1).all()
     assert (info["delivered_total"] >= 1).all()
+    mask = info["delivered_mask"]  # (E, M) bool; column k is package k, i.e. gt label k + 1
+    assert mask.shape == (E, 4) and mask[:, 0].all()
+    assert (mask.sum(-1).float() == info["delivered_now"]).all()
     assert (reward > 0).all()
     dist = (sc.pkg_pos()[:, 0] - sc.goal_pos()).norm(dim=-1)
     assert (dist > sc.goal_radius).all(), "delivered package must respawn off the goal"
@@ -109,3 +113,46 @@ def test_same_seed_gives_the_same_reset():
     a = TransportEnv(SPEC12, num_envs=E, seed=3).reset()["positions"]
     b = TransportEnv(SPEC12, num_envs=E, seed=3).reset()["positions"]
     assert torch.equal(a, b)
+
+
+# -- the env owns its random stream (paired runs need identical layouts) ---------------
+
+
+def _first_respawn(seed: int, burn: int):
+    """Force package 0 onto the goal and return where it respawns."""
+    env = TransportEnv(SPEC12, num_envs=E, device="cpu", seed=seed)
+    env.reset()
+    sc = env.scenario
+    sc.packages[0].set_pos(sc.goal_pos().clone(), batch_index=None)
+    torch.rand(burn)  # the networks use the global RNG here (epsilon-greedy, sampling, ...)
+    env.step(_stay(env))
+    return sc.pkg_pos()[:, 0].clone()
+
+
+def test_reset_layout_ignores_how_much_global_rng_was_used():
+    torch.manual_seed(0)
+    torch.rand(7)
+    a = TransportEnv(SPEC12, num_envs=E, seed=3).reset()["positions"]
+    torch.manual_seed(1)
+    torch.rand(1000)
+    env = TransportEnv(SPEC12, num_envs=E, seed=3)
+    torch.rand(333)  # more draws between construction and the first reset
+    assert torch.equal(a, env.reset()["positions"])
+
+
+def test_respawn_ignores_how_much_global_rng_was_used():
+    assert torch.equal(_first_respawn(3, burn=5), _first_respawn(3, burn=500))
+
+
+def test_different_seeds_give_different_respawns():
+    assert not torch.equal(_first_respawn(3, burn=0), _first_respawn(4, burn=0))
+
+
+def test_the_env_never_touches_the_global_rng(env12):
+    torch.manual_seed(123)
+    before = torch.get_rng_state().clone()
+    env12.reset()
+    sc = env12.scenario
+    sc.packages[0].set_pos(sc.goal_pos().clone(), batch_index=None)
+    env12.step(_stay(env12))  # includes a respawn
+    assert torch.equal(torch.get_rng_state(), before)

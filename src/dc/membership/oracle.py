@@ -7,11 +7,9 @@ K = N/2 > M = N/3 every package has its own slot (enforced by ``EnvSpec``).
 This is the reference ceiling in the comparison ladder: "does *correct*
 grouping help at all?". It is the only provider allowed to read ``gt``.
 
-Alignment: ``gt`` must cover the same steps as ``p``. The batch contract gives
-``gt_coalitions`` T steps but observation-like keys T+1, so the *target-side*
-call (states 1..T) has no label for the last step. See akhil.md, "Open
-question 8"; until the contract carries T+1 labels the caller has to decide
-what to do there.
+Alignment: ``gt`` must cover the same steps as ``p``. ``gt_coalitions`` is
+observation-like (T+1 entries, like ``positions``), so callers slice it the same
+way: ``gt[:, :-1]`` on the online side and ``gt[:, 1:]`` on the target side.
 """
 
 from __future__ import annotations

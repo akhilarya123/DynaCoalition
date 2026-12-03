@@ -12,6 +12,12 @@ What changed from stock VMAS (EXPERIMENT_PLAN.md Section 1):
   :mod:`dc.envs.labels`.
 * Shared team reward = progress shaping + delivery bonus - collision penalty.
 
+Randomness: the env owns a ``torch.Generator`` seeded from ``seed``. Reset layouts
+(VMAS draws them from torch's global RNG) run inside a forked global-RNG block seeded
+from that generator, and respawns draw from it directly, so two runs with the same
+seed see identical layouts however many random numbers the networks consume. The
+global RNG is left exactly as it was.
+
 All game logic (progress, delivery, respawn) runs in ``post_step`` so that the
 observation VMAS builds right afterwards already reflects respawned packages.
 
@@ -56,6 +62,8 @@ def state_dim_for(n_agents: int, n_packages: int) -> int:
 
 def _make_scenario_class():
     """Defined lazily so importing this module never needs torch or vmas."""
+    from contextlib import contextmanager
+
     import torch
     from vmas.simulator.core import Agent, Box, Landmark, Sphere, World
     from vmas.simulator.scenario import BaseScenario
@@ -82,9 +90,15 @@ def _make_scenario_class():
             # k * agent_u_multiplier > package_friction * package_mass.
             self.package_friction = kwargs.pop("package_friction", None)
             self.obs_k = kwargs.pop("obs_k_packages", 2)
+            env_seed = int(kwargs.pop("env_seed", 0))
             ScenarioUtils.check_kwargs_consumed(kwargs)
             if self.n_packages < self.obs_k:
                 raise ContractError(f"need n_packages >= obs_k_packages ({self.obs_k})")
+
+            # The env's own random stream: layouts and respawns depend only on this
+            # seed, never on how much of torch's global RNG the networks have used.
+            self._rng = torch.Generator(device=device)
+            self._rng.manual_seed(env_seed)
 
             self.world_semidim = 1.0
             self.half_extents = (self.package_length / 2, self.package_width / 2)
@@ -130,6 +144,7 @@ def _make_scenario_class():
             self.shaping = torch.zeros(e, self.n_packages, device=device)
             self.delivered_total = torch.zeros(e, device=device)
             self.delivered_now = torch.zeros(e, device=device)
+            self.delivered_mask = torch.zeros(e, self.n_packages, dtype=torch.bool, device=device)
             self._rew = torch.zeros(e, device=device)
             self._obs_all = torch.zeros(e, self.n_agents, obs_dim_for(self.obs_k), device=device)
             return world
@@ -154,32 +169,49 @@ def _make_scenario_class():
             return self.goal.state.pos  # (E,2)
 
         # --------------------------------------------------------- reset
+        @contextmanager
+        def _isolated_global_rng(self):
+            """Run VMAS's spawner (which draws from torch's *global* RNG) on our stream.
+
+            A seed is drawn from the env's own generator, torch's global RNG state is
+            forked for the duration and restored afterwards, so the layout is a function
+            of the env seed alone and the networks' random draws are left untouched.
+            """
+            seed = int(torch.randint(0, 2**31 - 1, (1,), generator=self._rng,
+                                     device=self._rng.device).item())
+            devices = list(range(torch.cuda.device_count())) if torch.cuda.is_available() else []
+            with torch.random.fork_rng(devices=devices):
+                torch.manual_seed(seed)
+                yield
+
         def reset_world_at(self, env_index: int | None = None):
-            ScenarioUtils.spawn_entities_randomly(
-                self.world.agents,
-                self.world,
-                env_index,
-                min_dist_between_entities=self.agent_radius * 2,
-                x_bounds=(-self.world_semidim, self.world_semidim),
-                y_bounds=(-self.world_semidim, self.world_semidim),
-            )
-            occupied = self.agent_pos()
-            if env_index is not None:
-                occupied = occupied[env_index].unsqueeze(0)
-            ScenarioUtils.spawn_entities_randomly(
-                [self.goal] + self.packages,
-                self.world,
-                env_index,
-                min_dist_between_entities=self.pkg_circum + self.goal_radius + 0.01,
-                x_bounds=(-self.world_semidim, self.world_semidim),
-                y_bounds=(-self.world_semidim, self.world_semidim),
-                occupied_positions=occupied,
-            )
+            with self._isolated_global_rng():
+                ScenarioUtils.spawn_entities_randomly(
+                    self.world.agents,
+                    self.world,
+                    env_index,
+                    min_dist_between_entities=self.agent_radius * 2,
+                    x_bounds=(-self.world_semidim, self.world_semidim),
+                    y_bounds=(-self.world_semidim, self.world_semidim),
+                )
+                occupied = self.agent_pos()
+                if env_index is not None:
+                    occupied = occupied[env_index].unsqueeze(0)
+                ScenarioUtils.spawn_entities_randomly(
+                    [self.goal] + self.packages,
+                    self.world,
+                    env_index,
+                    min_dist_between_entities=self.pkg_circum + self.goal_radius + 0.01,
+                    x_bounds=(-self.world_semidim, self.world_semidim),
+                    y_bounds=(-self.world_semidim, self.world_semidim),
+                    occupied_positions=occupied,
+                )
             dist = (self.pkg_pos() - self.goal_pos()[:, None, :]).norm(dim=-1)
             sel = slice(None) if env_index is None else env_index
             self.shaping[sel] = (dist * self.shaping_factor)[sel]
             self.delivered_total[sel] = 0.0
             self.delivered_now[sel] = 0.0
+            self.delivered_mask[sel] = False
             self._rew[sel] = 0.0
             self._refresh_obs()
 
@@ -200,6 +232,7 @@ def _make_scenario_class():
             self._rew = progress + self.delivery_bonus * n_del - self.collision_penalty * n_coll
             self.shaping = shaping
             self.delivered_now = n_del
+            self.delivered_mask = delivered.clone()  # (E, M): package k <-> gt label k + 1
             self.delivered_total = self.delivered_total + n_del
 
             if bool(delivered.any()):
@@ -211,7 +244,7 @@ def _make_scenario_class():
             e, m = delivered.shape
             dev = delivered.device
             lim = self.world_semidim
-            cand = (torch.rand(e, m, tries, 2, device=dev) * 2 - 1) * lim
+            cand = (torch.rand(e, m, tries, 2, device=dev, generator=self._rng) * 2 - 1) * lim
             pkg, goal = self.pkg_pos(), self.goal_pos()
             d_goal = (cand - goal[:, None, None, :]).norm(dim=-1)  # (E,M,R)
             d_oth = (cand[:, :, :, None, :] - pkg[:, None, None, :, :]).norm(dim=-1)  # (E,M,R,M)
@@ -338,7 +371,8 @@ class TransportEnv:
             device=str(self.device),
             continuous_actions=False,
             max_steps=None,  # the wrapper owns the time limit
-            seed=seed,
+            seed=None,  # VMAS would reseed torch's GLOBAL RNG; the scenario keeps its own stream
+            env_seed=seed,
             n_agents=spec.n_agents,
             n_packages=spec.n_packages,
             **physics,
@@ -385,6 +419,7 @@ class TransportEnv:
         info = {
             "delivered_now": sc.delivered_now.clone(),
             "delivered_total": sc.delivered_total.clone(),
+            "delivered_mask": sc.delivered_mask.clone(),  # (E, M) bool; True at k = package k delivered
             "truncated": done.clone(),  # time limit only: bootstrap-vs-terminal is the loop's call
         }
         return self._data(), sc._rew.clone().unsqueeze(-1), done, info
@@ -417,7 +452,7 @@ def rollout_to_batch(env: TransportEnv, horizon: int, action_fn=None) -> dict[st
         gt.append(data["gt_coalitions"])
     batch = {k: torch.stack(v, dim=1) for k, v in obs_like.items()}  # (B, T+1, ...)
     batch["actions"] = torch.stack(acts, dim=1)
-    batch["gt_coalitions"] = torch.stack(gt, dim=1)  # (B, T+1): observation-like, per akhil.md q8
+    batch["gt_coalitions"] = torch.stack(gt, dim=1)  # (B, T+1, N): observation-like, like the other state keys
     batch["rewards"] = torch.stack(rews, dim=1)
     batch["dones"] = torch.stack(dones, dim=1)
     batch["mask"] = torch.ones_like(batch["rewards"])

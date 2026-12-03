@@ -220,9 +220,10 @@ def test_load_metrics_round_trips_a_root_of_runs(tmp_path, wins):
     ref = make_synthetic_metrics(**small)
     assert loaded.shape == ref.shape and list(loaded.columns) == list(METRICS_COLUMNS)
     assert loaded["return_mean"].sum() == pytest.approx(ref["return_mean"].sum())
-    one = next(tmp_path.glob("*/metrics.csv"))
-    assert agg.load_metrics(one)["run_id"].nunique() == 1
-    assert agg.load_metrics([one, tmp_path / "synth_full_n12_s1"])["run_id"].nunique() == 2
+    first = tmp_path / "synth_qmix_n12_s0" / "metrics.csv"  # explicit: glob order is arbitrary
+    other = tmp_path / "synth_full_n12_s1"
+    assert agg.load_metrics(first)["run_id"].nunique() == 1
+    assert agg.load_metrics([first, other])["run_id"].nunique() == 2
 
 
 def test_load_metrics_rejects_foreign_columns_and_duplicates(tmp_path):
