@@ -33,7 +33,9 @@ train:
   lr: 0.0005
   grad_clip: 10.0
   target_tau: 0.005          # soft Polyak, identical for every method
-  buffer_episodes: 5000
+  # ~400 KB per episode at N=12, so 1000 episodes is ~0.4 GB resident (twice
+  # that at N=24). dc.train.replay.memory_estimate_mb prints it for a config.
+  buffer_episodes: 1000
   batch_episodes: 32
   total_env_steps: null      # set after the Set 1 throughput benchmark
   num_envs: 128              # also set from that benchmark

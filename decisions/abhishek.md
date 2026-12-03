@@ -159,6 +159,33 @@ the same dotted-path convention as your five.
 write `assignments = -1` into the dumped records — the convention from your question 5 that keeps
 QMIX's ARI and switch cells empty instead of a misleading zero.
 
+### 3.5 The training loop, and what it means for your side
+
+Built and running end to end (`dc.train.*`, `dc.agents.rnn_agent`, `scripts/train.py`). Decisions
+in it that touch anything you own:
+
+| Decision | What I chose | Why |
+|---|---|---|
+| **Agent network** | One shared GRU for all agents, with a one-hot agent id concatenated **inside** the module | Parameter sharing as in QMIX/VDN/VAST. Doing the id inside means `spec.obs_dim` keeps meaning "what the env emits", so your env and the batch contract are untouched |
+| **Replay** | Whole episodes, stored on CPU, moved per sample; default 1000 episodes | A recurrent agent has to be unrolled from the episode start, so transitions are not enough. 1000 episodes is ~0.4 GB at N=12; `base.yaml` said 5000, which would have been ~2 GB, so I lowered it |
+| **`env_step` counting** | `num_envs × episode_limit` per collected round | So "env steps" means environment transitions, and your analysis x-axis is comparable across `num_envs` settings |
+| **Eval environment** | A *separate* env instance, seeded `seed + 10000` | Evaluation episodes must not be the training episodes |
+| **Steppable stub** | New `dc/envs/stub.py`: answers your `reset`/`step` API with contract shapes | `fake.py` generates batches but cannot be stepped, so it cannot test the collector. The stub lets the whole loop, your evaluator and the record dumping run in CI without VMAS. **It is not a simulator** — toy physics, and nothing learned on it says anything about the real task |
+| **Env RNG** | The stub draws from its own `torch.Generator` | This is the property I asked you for in §5.1, done on my side so you can see the shape of it |
+
+**Verified against your code, on a real 6400-step run** (`scripts/train.py --stub`):
+
+- The trainer wrote all 15 `metrics.csv` columns and left `ari_contact`, `ari_all` and
+  `switch_rate` empty, as agreed in your question 6.
+- `python -m dc.eval.evaluator <run_dir>` consumed the 16 dumped records and merged cleanly.
+- QMIX's records carry `assignments = -1`, and your evaluator correctly left ARI and switch rate
+  uncomputed rather than writing a misleading 0 (your question 5).
+- `dc.analysis.aggregate.load_metrics` read the run without complaint — your loader's first contact
+  with a real `metrics.csv` rather than synthetic data.
+
+So the trainer-to-evaluator-to-analysis handoff works end to end. What it has **not** seen yet is a
+run on your real VMAS env, which is the next step and needs the physics configs (§5.4).
+
 ---
 
 ## 4. What I changed in your files
@@ -198,6 +225,21 @@ wants the package index, so the right coalition can be checked. You already have
 mask where `n_del` is computed; surfacing `delivered_idx` would let me put it in
 `meta["deliveries"]`.
 
+### 5.4 Push `configs/env/transport_n12.yaml` and `transport_n24.yaml`
+
+They are not in the repo. `akhil.md` §2 lists them as yours, but `git check-ignore` says the
+inherited Python `.gitignore` has a bare `env/` rule (meant for virtualenvs) that silently swallows
+`configs/env/`, so `git add` skipped them. Nothing warned you.
+
+This matters more than a missing file, because `transport.py`'s defaults are the placeholders your
+own probe ruled out — `package_mass=50.0`, `agent_u_multiplier=0.6`, `package_friction=None`. Anyone
+constructing `TransportEnv(spec)` today gets the physics you proved cannot work, with no error. Your
+Set 2 result currently exists only on your Mac.
+
+I will negate the ignore rule on my side. If you push the two files after that, they land; otherwise
+I will reconstruct them from your §4.2 (`u=2.0`, `mass=3.0`, `friction=0.93`, plus the per-env
+`state_dim`) and you can check them.
+
 ### 5.3 Confirm you are happy with §2.1 and §2.2
 
 Both are decisions I made on your questions, and both touch shared files. Say if you disagree.
@@ -220,9 +262,11 @@ numpy 2.5.5 — a newer stack than you tested on):
 
 ## 7. My open items
 
-- **Written:** `qmix.py`, `vdn.py`, `flat.py` (+ `configs/algo/{qmix,vdn}.yaml`, `test_mixers.py`).
-- **Not yet written:** `rnn_agent.py`, `train/{replay,targets,schedules,logging,loop}.py`,
-  `scripts/train.py`, then `graph_net.py`, `coalition_mix.py`, `losses/structure.py`.
+- **Written:** `qmix.py`, `vdn.py`, `flat.py`, `rnn_agent.py`, `envs/stub.py`,
+  `train/{config,replay,schedules,targets,logging,loop}.py`, `scripts/train.py`
+  (+ `configs/algo/{qmix,vdn}.yaml`, `test_mixers.py`, `test_train.py`).
+- **Not yet written:** `graph_net.py`, `coalition_mix.py`, `losses/structure.py` — the method
+  itself, which comes after Sync A.
 - **Order change:** I am driving at **Sync A before building CoalitionMix**. The go/no-go asks
   whether anything can learn on the chosen physics, and until that is answered the coalition mixer
   has nowhere to run. QMIX + agent + replay + loop on the real env is work we need anyway (QMIX is
@@ -247,3 +291,9 @@ numpy 2.5.5 — a newer stack than you tested on):
   two algo yamls and 16 tests. **Question 9 closed:** VAST-spatial is verified end to end against
   the real `QMixer`, so Akhil is unblocked. 181 tests passing. Decided to reach Sync A before
   building CoalitionMix (§7).
+- **Training loop:** the agent network, episode replay, schedules, the Double-Q target (no
+  `(1 - done)`), the metrics writer, a steppable stub env, the loop and `scripts/train.py`, with 22
+  tests (§3.5). A 6400-step run goes end to end and its records flow through Akhil's evaluator and
+  analysis loader. Lowered `buffer_episodes` from 5000 to 1000 after costing the memory. New ask:
+  push the env physics configs (§5.4). Remaining before Sync A: those configs, then QMIX on real
+  VMAS at N=12.
