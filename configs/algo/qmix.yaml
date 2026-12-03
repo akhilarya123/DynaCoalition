@@ -1,0 +1,12 @@
+name: qmix
+# Flat baseline (EXPERIMENT_PLAN.md Section 2): one monotone mixer over all N
+# utilities, no grouping. Tune this one well -- it is the baseline every claim
+# is measured against.
+#
+# No membership entry: the wrapper reports S = None, which the loop records as
+# assignments = -1 so the ARI and switch columns stay empty (akhil.md q5).
+mixer:
+  target: dc.mixers.flat:build_flat
+  args:
+    base: dc.mixers.qmix:QMixer
+    base_kwargs: { mixing_embed_dim: 32, hypernet_embed: 64 }

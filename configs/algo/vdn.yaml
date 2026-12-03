@@ -1,0 +1,8 @@
+name: vdn
+# Simplest baseline and sanity check: Q_tot is the plain sum of utilities, with
+# no state conditioning and no parameters in the mixer.
+mixer:
+  target: dc.mixers.flat:build_flat
+  args:
+    base: dc.mixers.vdn:VDNMixer
+    base_kwargs: {}
