@@ -47,17 +47,18 @@ schedules:
     end: 0.05
     anneal_frac: 0.5
   temperature:
-    start: 1.0
-    end: 0.3
-    anneal_start_frac: 0.8
+    start: 2.0
+    end: 0.5
+    anneal_start_frac: 0.5
   beta_sharp:
-    start: 0.001
+    start: -0.02
     end: 0.05
-    anneal_start_frac: 0.8
+    anneal_start_frac: 0.5
 losses:
   beta_cut: 0.01
-  beta_cap: 0.1
+  beta_cap: 0.5
   beta_temp: 0.01
+  beta_bg: 0.05
   cap: 4.0
 affinity:
   sigma: 0.5

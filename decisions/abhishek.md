@@ -467,11 +467,39 @@ the TD gradient into the graph net vanishes, and **the full method silently beco
 If that holds over a real run, Full vs Detached compares a variant against itself and reports a
 null for an uninteresting reason.
 
-Levers if it persists, in the order I would try them: raise the starting temperature (currently
-1.0, and held flat until 80% of training), make `beta_sharp` slightly **negative** early so entropy
-is rewarded rather than punished during exploration, and lower `beta_cut` (the cut loss is itself
-minimised by hard assignments). The key-experiment run now in flight logs both numbers at every
-evaluation, so we will know rather than guess.
+It did persist, and the diagnostics showed it was not the failure I first named. Measured
+trajectory, both variants:
+
+```
+step   6,400  maxmemb 0.30  k_eff 3.00
+step  51,200  maxmemb 0.997 k_eff 1.00
+step 352,000  maxmemb 0.998 k_eff 1.00
+```
+
+Then, with a first round of fixes, `k_eff` went to **0.87 -- below 1**. That is the tell: the
+agents were not collapsing into one coalition, they were collapsing into the **background slot**.
+
+**Why the background is a free degenerate optimum.** With every agent in column 0 the coalition
+columns are empty, so `L_cut` gives ~0 (not -1) and `L_cap` gives 0, while a hard background
+assignment also minimises the entropy term. Sharpening therefore pays for nothing and the
+memberships carry no grouping at all. Neither of the two terms meant to prevent degenerate
+groupings can see this case, because both look only at the coalition columns.
+
+**Three changes, all in `configs/base.yaml` except the last:**
+
+1. `temperature`: start 2.0 (was 1.0), annealing from 50% rather than 80%.
+2. `beta_sharp`: **starts negative**, -0.02 -> +0.05. `L_sharp` is the row entropy, so a negative
+   weight *rewards* soft memberships during exploration and then flips to sharpen at the end.
+3. **A new `background_loss`** in `dc.losses.structure`: the mean background mass, weight
+   `beta_bg: 0.05`. This is a deviation from `Architecture.md` Section 5 and I want your view on
+   it. The background slot exists so genuinely unassigned agents still get TD gradient; this term
+   discourages *hiding* there without forbidding it. Two tests pin the behaviour, including one
+   asserting that hiding everyone in the background now costs more than grouping them.
+
+A methodological note for both of us: **short smoke runs cannot validate these schedules.** They
+are defined as fractions of the training budget, so a 120k-step smoke compresses a 2M-step
+schedule 16x and `beta_sharp` crosses zero after 77k steps instead of 1.3M. The first "fix" looked
+like it failed when it had only been fast-forwarded.
 
 ---
 

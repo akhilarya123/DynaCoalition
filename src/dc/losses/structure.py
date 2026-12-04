@@ -21,7 +21,14 @@ import torch
 
 from dc.contracts import ContractError
 
-__all__ = ["cut_loss", "cap_loss", "sharpness_loss", "temporal_loss", "structure_losses"]
+__all__ = [
+    "cut_loss",
+    "cap_loss",
+    "sharpness_loss",
+    "temporal_loss",
+    "background_loss",
+    "structure_losses",
+]
 
 
 def _masked_mean(per_step: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
@@ -87,6 +94,23 @@ def temporal_loss(S: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     return _masked_mean(delta, mask[:, 1:])
 
 
+def background_loss(S: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    """Mean background mass -- a small price for belonging to no coalition.
+
+    NOT in Architecture.md Section 5. Added because the background column
+    creates a free degenerate optimum that we hit in practice: put every agent
+    in column 0 and the coalition columns are empty, so the cut term gives ~0
+    and the cap penalty gives 0, while a hard background assignment also
+    minimises the entropy term. Sharpening then pays for nothing, k_eff falls
+    below 1, and the memberships carry no grouping at all.
+
+    Keep the weight small. The background slot exists so that genuinely
+    unassigned agents still receive TD gradient (Architecture.md Section 4),
+    and this term should discourage hiding there, not forbid it.
+    """
+    return _masked_mean(S[..., 0].mean(-1), mask)
+
+
 def structure_losses(
     S: torch.Tensor,
     W: torch.Tensor,
@@ -97,7 +121,7 @@ def structure_losses(
 ) -> dict[str, torch.Tensor]:
     """All four terms plus their weighted total, as the interface in Architecture.md Section 8.
 
-    ``betas`` keys: ``cut``, ``cap``, ``sharp``, ``temp``. Missing keys weigh 0.
+    ``betas`` keys: ``cut``, ``cap``, ``sharp``, ``temp``, ``bg``. Missing keys weigh 0.
     """
     if S.dim() != 4:
         raise ContractError(f"S must be (B, T, N, K+1), got {tuple(S.shape)}")
@@ -109,6 +133,7 @@ def structure_losses(
         "cap": cap_loss(S, mask, cap),
         "sharp": sharpness_loss(S, mask),
         "temp": temporal_loss(S, mask),
+        "bg": background_loss(S, mask),
     }
     out["total"] = sum(float(betas.get(k, 0.0)) * v for k, v in out.items())
     return out

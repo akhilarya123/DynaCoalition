@@ -193,6 +193,7 @@ class Trainer:
                 "cap": float(self.loss_cfg.get("beta_cap", 0.0)),
                 "sharp": self._schedule("beta_sharp", float(self.loss_cfg.get("beta_sharp", 0.0))),
                 "temp": float(self.loss_cfg.get("beta_temp", 0.0)),
+                "bg": float(self.loss_cfg.get("beta_bg", 0.0)),
             }
             structure = structure_losses(
                 S, aux["W"], mask, cap=float(self.loss_cfg.get("cap", 4.0)), betas=betas

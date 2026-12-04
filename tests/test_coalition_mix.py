@@ -396,3 +396,41 @@ def test_the_full_and_detached_configs_differ_only_in_detach(cfg_name):
     cfg = yaml.safe_load(open(f"configs/algo/{cfg_name}.yaml"))
     mix = resolve(cfg["mixer"]["target"])(SPEC, **cfg["mixer"].get("args", {}))
     assert mix.detach is (cfg_name == "detached")
+
+
+def test_background_mass_is_penalised():
+    """Hiding every agent in column 0 must not be free (decisions/abhishek.md 3.12)."""
+    import torch
+
+    from dc.losses.structure import background_loss
+
+    mask = torch.ones(1, 1, 1)
+    hidden = torch.zeros(1, 1, 6, SPEC.n_slots)
+    hidden[..., 0] = 1.0                                   # everyone in background
+    grouped = torch.zeros(1, 1, 6, SPEC.n_slots)
+    grouped[0, 0, :3, 1] = 1.0
+    grouped[0, 0, 3:, 2] = 1.0
+    assert float(background_loss(hidden, mask)) == pytest.approx(1.0)
+    assert float(background_loss(grouped, mask)) == 0.0
+
+
+def test_the_background_collapse_is_not_a_free_optimum():
+    """Compare total structure loss: hiding should now cost more than grouping."""
+    import torch
+
+    from dc.losses.structure import structure_losses
+
+    W = torch.rand(1, 1, 6, 6)
+    W = (W + W.transpose(-1, -2)) * (1 - torch.eye(6))
+    mask = torch.ones(1, 1, 1)
+    betas = {"cut": 0.01, "cap": 0.5, "sharp": 0.05, "temp": 0.01, "bg": 0.05}
+
+    hidden = torch.zeros(1, 1, 6, SPEC.n_slots)
+    hidden[..., 0] = 1.0
+    grouped = torch.zeros(1, 1, 6, SPEC.n_slots)
+    grouped[0, 0, :3, 1] = 1.0
+    grouped[0, 0, 3:, 2] = 1.0
+
+    assert float(structure_losses(hidden, W, mask, cap=4.0, betas=betas)["total"]) > float(
+        structure_losses(grouped, W, mask, cap=4.0, betas=betas)["total"]
+    )

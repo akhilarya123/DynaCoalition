@@ -60,13 +60,23 @@ schedules:
   epsilon: {start: 1.0, end: 0.05, anneal_frac: 0.5}
   # Sharpen late: an early-saturated softmax kills the TD gradient into S and
   # silently turns the full method into the detached ablation.
-  temperature: {start: 1.0, end: 0.3, anneal_start_frac: 0.8}
-  beta_sharp: {start: 0.001, end: 0.05, anneal_start_frac: 0.8}
+  temperature: {start: 2.0, end: 0.5, anneal_start_frac: 0.5}
+  # NEGATIVE early: L_sharp is the row entropy, so a negative weight REWARDS
+  # soft memberships while exploring, then flips positive to sharpen at the end.
+  # Without this the memberships saturate within ~50k steps, every agent
+  # collapses into one coalition (k_eff -> 1), the TD gradient into the graph
+  # net dies, and the full method silently becomes the ablation.
+  beta_sharp: {start: -0.02, end: 0.05, anneal_start_frac: 0.5}
 
 losses:
   beta_cut: 0.01     # keep small: a fixed W already pulls toward spatial groups
-  beta_cap: 0.1
+  beta_cap: 0.5     # raised from 0.1: the cut loss scores -1 for "everyone in
+                    # one coalition" just as it does for a correct partition, so
+                    # the cap is the only term opposing collapse
   beta_temp: 0.01
+  beta_bg: 0.05     # belonging to no coalition should cost a little, otherwise
+                    # "everyone in the background slot" is a free degenerate
+                    # optimum: empty coalitions make cut and cap both vanish
   cap: 4.0           # tuned, NOT set from task knowledge
 
 affinity:
