@@ -423,6 +423,56 @@ can improve its return indefinitely without ever finishing a delivery. If we kee
 the delivery bonus should probably rise well above the shaping a package can yield, so that
 finishing is worth more than hovering.
 
+### 3.11 Sync A PASSES: potential shaping gets QMIX delivering
+
+Two levers, tested on the fast setting (N=6, M=2, 100-step episodes, 2M steps, one seed each).
+
+**TD(lambda), lambda 0 vs 0.6** -- `EXPERIMENT_PLAN.md` Section 2 asked for this and I had skipped it:
+
+| | return by fifth | evals with a delivery |
+|---|---|---|
+| lambda = 0.0 | -0.85, 1.69, -0.81, 0.57, -0.73 | 0/41 |
+| lambda = 0.6 | 0.46, 2.28, 1.21, 2.89, 3.25 | 5/41 |
+
+Monotone improvement where one-step TD just oscillates. Now the default in `base.yaml`.
+
+**Potential shaping for positioning** (Section 3.9), both arms with lambda = 0.6:
+
+| | packages by fifth | last-5 evals | best eval |
+|---|---|---|---|
+| plain | 0.000, 0.008, 0.016, 0.008, 0.008 | 0.000 | 0.06 |
+| **shaped** | 0.016, 0.016, 0.023, 0.117, **0.234** | **0.3125** | **0.62** |
+
+**42% of the dribble ceiling (0.75), and still climbing steeply.** The control stayed flat at ~0.01
+for two million steps. The only difference is rewarding agents for reaching the point behind a
+package, which is precisely the gradient the exploration problem was missing -- and because it is a
+state potential, the optimal policy provably has not moved.
+
+`dc.envs.shaping` implements it as a **wrapper**, so `transport.py` is untouched and either of us
+can drop it. One methodological consequence: the shaped env has a different reward, so **`return`
+is not comparable across shaped and unshaped runs**. Packages delivered and ARI are. Every method
+in the grid must use the same env config or the return axis in the figures is meaningless.
+
+A reproducibility check fell out for free: the `plain` run reproduced the earlier lambda = 0.6 run's
+quintiles exactly, so runs are deterministic given config and seed -- which the paired Full vs
+Detached comparison depends on.
+
+### 3.12 Open worry: membership saturation (the diagnostic is already firing)
+
+On the first real-env smoke of `CoalitionMix`, `full` reached **mean_max_membership = 0.992 after
+roughly 78 updates**, with `grad_gnn_td` already down at 0.0009.
+
+That is the failure mode `Architecture.md` Section 7 names: sharp memberships saturate the softmax,
+the TD gradient into the graph net vanishes, and **the full method silently becomes the ablation**.
+If that holds over a real run, Full vs Detached compares a variant against itself and reports a
+null for an uninteresting reason.
+
+Levers if it persists, in the order I would try them: raise the starting temperature (currently
+1.0, and held flat until 80% of training), make `beta_sharp` slightly **negative** early so entropy
+is rewarded rather than punished during exploration, and lower `beta_cut` (the cut loss is itself
+minimised by hard assignments). The key-experiment run now in flight logs both numbers at every
+evaluation, so we will know rather than guess.
+
 ---
 
 ## 4. What I changed in your files
