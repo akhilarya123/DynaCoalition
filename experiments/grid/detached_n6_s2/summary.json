@@ -1,0 +1,17 @@
+{
+  "algo": "detached",
+  "seed": 2,
+  "n_agents": 6,
+  "env_steps": 2003200,
+  "train_seconds": 4596.041,
+  "td_loss": 6.5596232414245605,
+  "grad_norm": 309.5686950683594,
+  "loss_cut": -0.9999614953994751,
+  "loss_cap": 0.0,
+  "loss_sharp": 0.6596911549568176,
+  "loss_temp": 5.61341494176304e-06,
+  "loss_bg": 1.6430370806119754e-06,
+  "loss_total": 0.022985082119703293,
+  "mean_max_membership": 0.62873375415802,
+  "k_eff": 2.0
+}

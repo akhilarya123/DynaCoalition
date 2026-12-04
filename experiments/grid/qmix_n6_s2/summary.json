@@ -1,0 +1,9 @@
+{
+  "algo": "qmix",
+  "seed": 2,
+  "n_agents": 6,
+  "env_steps": 2003200,
+  "train_seconds": 2175.993,
+  "td_loss": 3.1784675121307373,
+  "grad_norm": 30.562793731689453
+}
