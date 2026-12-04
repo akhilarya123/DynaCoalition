@@ -22,8 +22,8 @@ from __future__ import annotations
 
 import argparse
 import itertools
+import os
 import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -40,9 +40,27 @@ def main() -> None:
     p.add_argument("--num-envs", type=int, default=64)
     p.add_argument("--eval-every", type=int, default=50_000)
     p.add_argument("--concurrency", type=int, default=4)
+    p.add_argument(
+        "--threads-per-run",
+        type=int,
+        default=None,
+        help="torch intra-op threads per run; default splits the machine's cores evenly. "
+             "Without this torch gives EVERY process all cores and they thrash: measured "
+             "77 steps/s per run at 4x oversubscription vs 606 steps/s unoversubscribed.",
+    )
     p.add_argument("--log-dir", default="/tmp/claude-1000/s/784656142207/scratchpad/grid")
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args()
+
+    cores = os.cpu_count() or 4
+    threads = args.threads_per_run or max(1, cores // max(1, args.concurrency))
+    child_env = {
+        **os.environ,
+        "OMP_NUM_THREADS": str(threads),
+        "MKL_NUM_THREADS": str(threads),
+        "TORCH_NUM_THREADS": str(threads),
+    }
+    print(f"{cores} cores, {args.concurrency} concurrent runs -> {threads} threads each")
 
     log_dir = Path(args.log_dir)
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -82,7 +100,7 @@ def main() -> None:
         while queue and len(running) < args.concurrency:
             name, cmd = queue.pop(0)
             log = (log_dir / f"{name}.log").open("w")
-            proc = subprocess.Popen(cmd, cwd=REPO, stdout=log, stderr=subprocess.STDOUT)
+            proc = subprocess.Popen(cmd, cwd=REPO, stdout=log, stderr=subprocess.STDOUT, env=child_env)
             running.append((name, proc, time.time()))
             print(f"[{time.strftime('%H:%M:%S')}] start {name} ({len(queue)} queued)", flush=True)
 
