@@ -378,6 +378,51 @@ slow learning by making the hint louder than the task.
 you were building — take it, delete yours, or replace mine, whichever you prefer. It also gives us
 a "Heuristic" reference line for the final figures, which is what the VMAS paper plots.
 
+### 3.10 Sync A attempt 3: stock constants, 5M steps — learning is real but ~100x too slow
+
+**Run:** QMIX, N = 12, stock constants (`shaping_factor: 100`, `collision_penalty: 0`,
+`delivery_bonus: 25`), 5.02M env steps, 194 min, 101 evals
+(`experiments/gpu/stock/qmix_n12_s0`).
+
+| steps | mean return | mean packages |
+|---|---|---|
+| 25k+ | −5.94 | 0.009 |
+| 1.02M+ | −2.56 | 0.009 |
+| 2.02M+ | −1.06 | 0.009 |
+| 3.02M+ | +0.30 | 0.016 |
+| 4.02M+ | +1.89 | 0.003 |
+
+**Return improves monotonically across all five quintiles and never plateaus**, so this is not the
+"settled into a local optimum" story I told after attempts 1 and 2. QMIX *is* learning. But
+deliveries stay at noise the whole way (best eval 0.06, zero across the last ten evals) against a
+heuristic ceiling of 2.38, so what it is learning is to nudge packages very slightly goalward, not
+to deliver them.
+
+**That gives us a rate, which is more useful than another absence.** After the first quintile,
+return gains about **+1.48 per million env steps**. Extrapolating against the measured ceiling:
+
+| target | env steps needed | hours per run | x15 for the must-run grid |
+|---|---|---|---|
+| +50 return | 32M | 21 h | 315 h |
+| +276 (heuristic parity) | 185M | 119 h | 1,780 h |
+
+**This settles the "why not just run 24M like the paper" question with a measurement rather than an
+argument.** 24M would reach roughly +30 return and almost certainly still ~0 deliveries. Brute
+force is not a path: the budget needed is two to three orders of magnitude beyond what the grid can
+afford, and the grid needs fifteen runs of whatever we choose, paired on one machine.
+
+**So the task has to become learnable at ~2M steps per run.** That is a property of the environment
+and reward, not of the learner, and it is the decision in §3.9 (extend the shaping potential so
+positioning pays) plus a near-goal curriculum. Those are the only levers that change the rate
+rather than the duration.
+
+**One more reading of the data, worth your eye.** Deliveries do not trend upward at all while
+return climbs steadily. Under `shaping_factor: 100`, pushing a package from distance 1.0 to 0.15
+earns about 85, while delivery pays 25 — so shaping dominates the bonus by roughly 3x, and a policy
+can improve its return indefinitely without ever finishing a delivery. If we keep stock constants,
+the delivery bonus should probably rise well above the shaping a package can yield, so that
+finishing is worth more than hovering.
+
 ---
 
 ## 4. What I changed in your files
