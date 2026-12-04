@@ -8,14 +8,14 @@ in response to my earlier questions; section 1 lists them so nothing is a surpri
 
 **Status:** Sets 1 to 5 are done, including VAST-spatial (unblocked by `abhishek.md`). All 14 original questions are
 answered. What I changed in response (RNG isolation, `delivered_mask`, a flaky-test fix, a VAST smoke test) is in
-section 1.2 and is **not yet run on a machine with torch**: my sandbox cannot install it, so the first real check is
-yours. Abhishek's last report (WSL2, torch 2.15, pandas 3.1.2): my side passes apart from one flaky test, now fixed.
-Nothing has been trained yet; Sync A (does anything learn?) is next and is waiting on his training loop.
+section 1.2 and has been **run and passes** on my M1 and on his machine. Nothing of mine has been trained yet; Sync A (does
+anything learn?) has not passed, for the reason given below.
 
 **Since Sync A:** Abhishek's training loop runs on the real env and QMIX learns to stand still. His
 `scripts/heuristic_ceiling.py` shows the env is fine and the reward is deceptive (section 3.4). I added opt-in
 reward options and a curriculum, fixed the code defaults, and dropped the scripted baseline I had started in favour
-of his. All of that is written and numpy-checked but **not yet run with torch**.
+of his. All of that has now been run on my M1: `tests/test_reward.py` plus `tests/test_env_contract.py` give 32 passed, and the full
+suite gives 264 passed, 1 skipped (the `rliable` import on pandas 3, expected).
 
 *This file is updated after every set. See the update log at the end.*
 
@@ -50,11 +50,11 @@ calls back to the default). His note on my `test_analysis.py` flakiness was corr
 
 | Item | What changed | Status |
 |---|---|---|
-| **Env RNG stream** (his §5.1) | The env owns a `torch.Generator` seeded from `seed`. Respawns draw from it directly. Reset layouts, which VMAS draws from torch's *global* RNG, run inside a forked global-RNG block seeded from that generator, then the global state is restored. | New tests written; **not run yet** |
+| **Env RNG stream** (his §5.1) | The env owns a `torch.Generator` seeded from `seed`. Respawns draw from it directly. Reset layouts, which VMAS draws from torch's *global* RNG, run inside a forked global-RNG block seeded from that generator, then the global state is restored. | Done; tests pass |
 | **A hidden side effect, removed** | `make_env(seed=...)` made VMAS call `torch.manual_seed(seed)` on the **global** RNG when the env was built. The env no longer passes `seed` to VMAS. **If any code relied on constructing the env to seed torch, it must call `set_seed` itself.** | See 1.4 |
 | **`delivered_mask`** (his §5.2) | `info["delivered_mask"]` is an `(E, M)` bool, True at column `k` when package `k` was delivered this step. Package `k` corresponds to ground-truth label `k + 1`. `delivered_now` (count) is unchanged. | Asserted in the delivery test |
 | **Flaky test** | `test_load_metrics_round_trips_a_root_of_runs` took an arbitrary `glob` result and then named that same run again, so the loader correctly raised "duplicate". It now uses explicit paths. The loader was right; the test was wrong. | Fixed |
-| **VAST smoke test** | `tests/test_vast_smoke.py` trains `VASTSpatial` (real `QMixer`, grid and k-means) with a linear agent on fake-env batches: the loss must fall by 20% and gradients must reach both the agent and the mixer. This was the open "done when" for Set 4. | Written; **not run yet** |
+| **VAST smoke test** | `tests/test_vast_smoke.py` trains `VASTSpatial` (real `QMixer`, grid and k-means) with a linear agent on fake-env batches: the loss must fall by 20% and gradients must reach both the agent and the mixer. This was the open "done when" for Set 4. | Done; passes |
 
 ### 1.3 Decisions of his that I agree with
 
@@ -146,7 +146,7 @@ data, reward, done, info = env.step(actions)      # actions: (E, N) ints in [0, 
 | **Agent features `x`** | position (2), velocity (2), offset to the nearest package (2), distance to it (1) = 7 | Matches `x_dim=7` and `Architecture.md` (never actions or utilities). The offset is `package - agent`. Note: `fake.py` uses the opposite sign, which is harmless since nothing compares them. |
 | **`avail_actions`** | All ones | As the contract says for VMAS transport. |
 | **Episode end** | Time limit only; `max_steps=None` in VMAS and the wrapper owns the counter | Packages respawn, so there is no natural terminal. The training target **bootstraps** through the limit (section 1.1, #3). |
-| **Env randomness** | Own `torch.Generator` seeded from `seed`; reset layouts run in a forked global-RNG block seeded from it; global RNG restored afterwards. VMAS is no longer given `seed`. | Two paired runs must see identical layouts however many random numbers the networks use. Unverified until the new tests run (section 1.4). |
+| **Env randomness** | Own `torch.Generator` seeded from `seed`; reset layouts run in a forked global-RNG block seeded from it; global RNG restored afterwards. VMAS is no longer given `seed`. | Two paired runs must see identical layouts however many random numbers the networks use. Verified by the isolation tests on my M1 and on Abhishek's machine. |
 | **Where game logic runs** | VMAS `post_step()`: progress, delivery, respawn | `post_step` runs after physics and before observations are built, so observations never show a stale package after a delivery. |
 | **Delivery** | Package *centre* inside the goal circle (radius 0.15) | Deterministic and easy to test. Slightly stricter than VMAS's box-vs-circle overlap. |
 | **Respawn** | Delivered package jumps to a random valid spot and its velocity, rotation and spin are zeroed. Rejection sampling over 16 candidates: not near the goal, not overlapping other packages. Agents are ignored. | Forces coalitions to re-form inside an episode. If no candidate is valid (rare) it falls back to the first one, which could overlap something. I did not measure how rare. |
@@ -199,10 +199,10 @@ All options are opt-in and default to the stock behaviour, so existing runs are 
 - **Nothing here is tuned.** `w2` and the radius schedule need short probe runs; I have no evidence yet for any value.
 
 **Evidence.** In numpy: `hit_positions` equals the dribble heuristic's `hit_pos` to 1e-12 on random data (including the
-package-on-goal case), and torch/numpy parity has a gated test. The sampler statistics above come from the numpy replica. **Not run:**
+package-on-goal case), and torch/numpy parity has a gated test. The sampler statistics above come from the numpy replica. **Run on my M1, all pass:**
 `tests/test_reward.py` (the potential property tests: approaching pays exactly the distance closed, a back-and-forth loop nets
 zero, a respawn does not charge the crew, the gamma form pays `(1-gamma)*Phi`; plus curriculum placement, respawn, RNG isolation and
-bad arguments). The first run on a machine with torch is the real check.
+bad arguments). The ring-capacity statistics are still numpy-replica numbers, not measured on the real env.
 
 ## 4. Physics tuning (Set 2)
 
@@ -416,9 +416,9 @@ seeds; one row per evaluation; empty cells for metrics a method cannot report (Q
   passed; the real VMAS env tests still pass after the T+1 change; `VASTSpatial` with the real `QMixer` passes his tests.
 
 **Not verified:**
-- **This round's changes** (section 1.2): RNG isolation, `delivered_mask`, and the VAST smoke test are written but have
-  not been run with torch. I could not install torch in my sandbox (it needs more disk than I have), so everything
-  torch-side in this round is checked by reading only.
+- **Anything about learning.** Every test so far checks mechanics (shapes, potentials, RNG, geometry), not whether a learner
+  benefits. Whether the agent potential or the curriculum makes QMIX leave "stand still" is exactly what the probes decide, and
+  none has run. The curriculum ring-capacity numbers come from a numpy replica of the sampler.
 - **Set 5 on real data.** The synthetic curves are my invention, so layout, scale and the thresholds in section 7.2 have
   never met a real `metrics.csv`. Expect to retune the saturation thresholds and probably some axis choices.
 - **Any method inside the real training loop.** That loop does not exist yet.
@@ -490,10 +490,10 @@ Use `python -m pytest`, not bare `pytest`. On my machine bare `pytest` resolved 
   `gt_coalitions` contract. Rewrote section 1 (questions became a record of resolutions). Added env RNG isolation (his
   §5.1, extended to reset layouts and the VMAS global-seed side effect), `delivered_mask` (his §5.2), a fix for my flaky
   `test_load_metrics_round_trips_a_root_of_runs`, and `tests/test_vast_smoke.py`. VAST-spatial is now complete. The new
-  torch-side tests have not been run yet.
+  torch-side tests passed on my M1 and on his machine.
 - **Post-Sync A (reward):** added opt-in `agent_shaping_factor`, `shaping_gamma` and the curriculum setter, `info["reward_*"]`
   parts, `labels.hit_positions`, `tests/test_reward.py`. Changed the code defaults to the chosen physics and stock reward
   constants (a bare `TransportEnv(spec)` no longer builds the ruled-out placeholder physics), fixed the probe's
   "friction off" rows for that, and rewrote both env yamls. Dropped my scripted baseline in favour of
-  `heuristic_ceiling.py`. Abhishek's reconstructed `transport_n12.yaml` matched mine on every substantive constant. The torch-side
-  changes have not been run yet.
+  `heuristic_ceiling.py`. Abhishek's reconstructed `transport_n12.yaml` matched mine on every substantive constant. These changes passed on my M1
+  (full suite 264 passed, 1 skipped).

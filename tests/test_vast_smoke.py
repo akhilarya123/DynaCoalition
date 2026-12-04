@@ -37,13 +37,13 @@ def test_vast_spatial_trains_on_the_fake_env(assignment):
         assert q_tot.shape == (8, 12, 1) and S.shape == (8, 12, 12, SPEC.n_slots)
         return ((q_tot - target) ** 2).mean()
 
-    first = float(loss())
+    first = float(loss().detach())
     for _ in range(150):
         opt.zero_grad()
         l = loss()
         l.backward()
         opt.step()
-    last = float(loss())
+    last = float(loss().detach())
 
     assert last < 0.8 * first, f"loss did not fall: {first:.4f} -> {last:.4f}"
     assert agent.weight.grad.abs().sum() > 0  # credit reached the agent through the pooling
