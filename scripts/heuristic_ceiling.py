@@ -26,7 +26,14 @@ import torch
 from dc.train.config import load_config, spec_from_config
 from dc.envs.transport import TransportEnv
 
-cfg = load_config("configs/base.yaml", "configs/env/transport_n12.yaml")
+import argparse
+
+_p = argparse.ArgumentParser(description=__doc__)
+_p.add_argument("--env", default="configs/env/transport_n12.yaml")
+_p.add_argument("--episodes", type=int, default=16)
+_args = _p.parse_args()
+
+cfg = load_config("configs/base.yaml", _args.env)
 spec = spec_from_config(cfg)
 N, M = spec.n_agents, spec.n_packages
 PKG_R, AGENT_R = 0.15 / 2, 0.03
@@ -67,7 +74,7 @@ def naive(data):
 def still(data):
     return torch.zeros(ENVS, N, dtype=torch.long)
 
-ENVS = 16
+ENVS = _args.episodes
 def run(pol, **over):
     phys = {**cfg["env"]["physics"], **over}
     env = TransportEnv(spec, num_envs=ENVS, device="cpu", seed=0, **phys)
@@ -86,7 +93,7 @@ CONFIGS = {
     "attempt 2 (1/0/25)":                      dict(shaping_factor=1.0, collision_penalty=0.0, delivery_bonus=25.0),
 }
 
-print(f"{ENVS} episodes x {spec.episode_limit} steps, N={N}, M={M}\n")
+print(f"{_args.env}: {ENVS} episodes x {spec.episode_limit} steps, N={N}, M={M}\n")
 print(f"{'reward config':<40} {'policy':<10} {'return':>9} {'pkgs/ep':>8} {'best':>5} {'contact%':>9}")
 for cname, over in CONFIGS.items():
     for pname, pol in [("dribble", dribble), ("naive", naive), ("still", still)]:
