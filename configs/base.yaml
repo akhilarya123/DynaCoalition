@@ -30,6 +30,11 @@ train:
   # The 200-step limit is a truncation, not a terminal state (packages respawn), so
   # the TD target bootstraps through it. Architecture.md Section 7 explains why.
   bootstrap_on_timeout: true
+  # TD(lambda) returns. With 200-step episodes and rare deliveries, one-step
+  # targets make credit crawl back one timestep per update; lambda > 0 moves it
+  # in a single update. EXPERIMENT_PLAN.md Section 2 asks for this as part of
+  # tuning QMIX properly. 0.0 = plain one-step TD, 1.0 = Monte Carlo.
+  td_lambda: 0.6
   lr: 0.0005
   grad_clip: 10.0
   target_tau: 0.005          # soft Polyak, identical for every method

@@ -23,7 +23,43 @@ import torch
 
 from dc.contracts import ContractError
 
-__all__ = ["greedy_next_actions", "double_q_target"]
+__all__ = ["greedy_next_actions", "lambda_returns", "double_q_target"]
+
+
+def lambda_returns(
+    rewards: torch.Tensor,
+    q_next: torch.Tensor,
+    mask: torch.Tensor,
+    gamma: float,
+    td_lambda: float,
+) -> torch.Tensor:
+    """TD(lambda) returns, computed backwards through the episode.
+
+        G_t = r_t + gamma * [ (1 - lambda) * Q(s_{t+1}) + lambda * G_{t+1} ]
+
+    ``lambda = 0`` recovers the one-step TD target; ``lambda = 1`` gives the
+    Monte-Carlo return. In between, credit from a reward reaches earlier
+    timesteps in **one** update instead of crawling back one step per update.
+
+    That matters here more than usual. Episodes are 200 steps and deliveries
+    are rare, so with one-step targets the information that a delivery was good
+    has to propagate 200 TD updates backwards to reach the decisions that set
+    it up. `EXPERIMENT_PLAN.md` Section 2 lists TD(lambda) as part of tuning
+    QMIX properly for exactly this reason.
+
+    All tensors are ``(B, T, 1)``. Where the *next* step is padding, step ``t``
+    is the episode's last real step and bootstraps from ``Q(s_{t+1})``.
+    """
+    horizon = rewards.shape[1]
+    out = torch.zeros_like(rewards)
+    out[:, horizon - 1] = rewards[:, horizon - 1] + gamma * q_next[:, horizon - 1]
+    for t in range(horizon - 2, -1, -1):
+        # a padded next step means t is the last real step: fall back to bootstrapping
+        continuation = torch.where(mask[:, t + 1] > 0, out[:, t + 1], q_next[:, t])
+        out[:, t] = rewards[:, t] + gamma * (
+            (1.0 - td_lambda) * q_next[:, t] + td_lambda * continuation
+        )
+    return out
 
 
 def _mask_unavailable(q: torch.Tensor, avail: torch.Tensor | None) -> torch.Tensor:
@@ -46,6 +82,7 @@ def double_q_target(
     h_target: torch.Tensor,
     gamma: float,
     temperature: float = 1.0,
+    td_lambda: float = 0.0,
     terminated: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Build ``y`` of shape ``(B, T, 1)``; no gradient flows through it.
@@ -78,7 +115,13 @@ def double_q_target(
             temperature=temperature,
         )
 
-        y = batch["rewards"] + gamma * q_tot_next
         if terminated is not None:  # real terminal states, if a future task has them
-            y = batch["rewards"] + gamma * (1.0 - terminated) * q_tot_next
+            q_tot_next = (1.0 - terminated) * q_tot_next
+
+        if td_lambda > 0.0:
+            y = lambda_returns(
+                batch["rewards"], q_tot_next, batch["mask"], gamma, td_lambda
+            )
+        else:
+            y = batch["rewards"] + gamma * q_tot_next
     return y

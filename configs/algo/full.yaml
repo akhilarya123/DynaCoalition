@@ -1,0 +1,13 @@
+name: full
+# The key experiment (EXPERIMENT_PLAN.md Section 2). These two files are
+# identical except for 'detach', which is the single difference the whole
+# project is built to measure: whether the TD gradient trains the memberships.
+#
+# No membership entry: CoalitionMix builds the learned graph net itself.
+# The structure losses shape S in BOTH variants, always on the un-detached S.
+mixer:
+  target: dc.mixers.coalition_mix:CoalitionMix
+  args:
+    detach: false
+    embed_dim: 32
+    hyper_hidden: 64

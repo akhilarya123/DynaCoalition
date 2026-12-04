@@ -450,3 +450,81 @@ def test_a_resumed_run_continues_the_metrics_file(tmp_path):
 
     rows_after = len(list(csv.DictReader(open(second.logger.metrics_path))))
     assert rows_after > rows_before, "resumed run should append, not truncate"
+
+
+# -- TD(lambda) --------------------------------------------------------------
+
+
+@needs_torch
+def test_lambda_zero_is_exactly_the_one_step_target():
+    import torch
+
+    from dc.train.targets import lambda_returns
+
+    b, t = 2, 6
+    r = torch.randn(b, t, 1)
+    q_next = torch.randn(b, t, 1)
+    mask = torch.ones(b, t, 1)
+    got = lambda_returns(r, q_next, mask, gamma=0.99, td_lambda=0.0)
+    assert torch.allclose(got, r + 0.99 * q_next, atol=1e-6)
+
+
+@needs_torch
+def test_lambda_one_is_the_monte_carlo_return():
+    """With lambda = 1 nothing bootstraps except the final step."""
+    import torch
+
+    from dc.train.targets import lambda_returns
+
+    b, t, gamma = 1, 4, 0.9
+    r = torch.ones(b, t, 1)
+    q_next = torch.zeros(b, t, 1)
+    q_next[:, -1] = 5.0  # only the final bootstrap should survive
+    got = lambda_returns(r, q_next, torch.ones(b, t, 1), gamma=gamma, td_lambda=1.0)
+
+    expected = []
+    for start in range(t):
+        acc, discount = 0.0, 1.0
+        for k in range(start, t):
+            acc += discount * 1.0
+            discount *= gamma
+        acc += discount * 5.0  # the terminal bootstrap, discounted to `start`
+        expected.append(acc)
+    assert torch.allclose(got.squeeze(), torch.tensor(expected), atol=1e-5)
+
+
+@needs_torch
+def test_lambda_returns_stop_at_a_padded_step():
+    """A step whose successor is padding must bootstrap, not read garbage."""
+    import torch
+
+    from dc.train.targets import lambda_returns
+
+    b, t = 1, 4
+    r = torch.zeros(b, t, 1)
+    r[:, 1] = 1.0
+    q_next = torch.full((b, t, 1), 3.0)
+    mask = torch.ones(b, t, 1)
+    mask[:, 2:] = 0.0  # episode really ends after index 1
+    got = lambda_returns(r, q_next, mask, gamma=1.0, td_lambda=1.0)
+    assert float(got[0, 1]) == pytest.approx(1.0 + 3.0)
+    assert float(got[0, 0]) == pytest.approx(0.0 + 4.0)
+
+
+@needs_torch
+def test_td_lambda_propagates_a_late_reward_further_than_one_step():
+    """The whole point: distant credit arrives in one update, not T of them."""
+    import torch
+
+    from dc.train.targets import lambda_returns
+
+    b, t = 1, 10
+    r = torch.zeros(b, t, 1)
+    r[:, -1] = 1.0  # a single reward at the very end
+    q_next = torch.zeros(b, t, 1)
+    mask = torch.ones(b, t, 1)
+
+    one_step = lambda_returns(r, q_next, mask, gamma=0.99, td_lambda=0.0)
+    lam = lambda_returns(r, q_next, mask, gamma=0.99, td_lambda=0.8)
+    assert float(one_step[0, 0]) == pytest.approx(0.0)       # nothing reaches step 0
+    assert float(lam[0, 0]) > 0.05                            # TD(lambda) does

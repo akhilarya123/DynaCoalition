@@ -27,6 +27,7 @@ import torch.nn as nn
 
 from dc.contracts import OBS_KEYS, ContractError, EnvSpec, EvalRecord
 from dc.eval.evaluator import write_record
+from dc.losses.structure import structure_losses
 from dc.train.config import build_component
 from dc.train.logging import RunLogger, TrainClock, run_id_for  # noqa: F401  (TrainClock: resume)
 from dc.train.replay import EpisodeReplay
@@ -55,6 +56,9 @@ class Trainer:
         self.seed = int(cfg.get("seed", 0))
         self.train_cfg = cfg.get("train") or {}
         self.eval_cfg = cfg.get("eval") or {}
+        self.loss_cfg = cfg.get("losses") or {}
+        self._grad_gnn_td: float | None = None
+        self._learn_steps = 0
 
         self.agent = RNNAgent(spec, **(cfg.get("agent", {}).get("args") or {})).to(self.device)
 
@@ -161,6 +165,7 @@ class Trainer:
             h_target=h_target,
             gamma=float(self.train_cfg.get("gamma", 0.99)),
             temperature=temperature,
+            td_lambda=float(self.train_cfg.get("td_lambda", 0.0)),
         )
 
         q_tot, S, aux = self.mixer(
@@ -177,8 +182,27 @@ class Trainer:
         mask = batch["mask"]
         td_loss = (((q_tot - y) ** 2) * mask).sum() / mask.sum()
         loss = td_loss
-        # Structure losses attach here once CoalitionMix lands; they always use
-        # the un-detached S, so the ablation still trains its graph net.
+
+        # The structure losses always use the UN-detached S. The detach flag
+        # blocks the TD gradient into the membership network; if these were
+        # detached too, the ablation's graph net would never train at all.
+        structure: dict[str, Any] = {}
+        if S is not None and aux.get("W") is not None and self.loss_cfg:
+            betas = {
+                "cut": float(self.loss_cfg.get("beta_cut", 0.0)),
+                "cap": float(self.loss_cfg.get("beta_cap", 0.0)),
+                "sharp": self._schedule("beta_sharp", float(self.loss_cfg.get("beta_sharp", 0.0))),
+                "temp": float(self.loss_cfg.get("beta_temp", 0.0)),
+            }
+            structure = structure_losses(
+                S, aux["W"], mask, cap=float(self.loss_cfg.get("cap", 4.0)), betas=betas
+            )
+            loss = loss + structure["total"]
+
+        # ||grad_GNN L_TD||: the saturation alarm. If this collapses while the
+        # mean max membership goes to 1, the softmax has saturated and the full
+        # method has silently become the ablation (Architecture.md Section 7).
+        self._maybe_measure_gnn_gradient(td_loss)
 
         self.opt.zero_grad(set_to_none=True)
         loss.backward()
@@ -190,10 +214,35 @@ class Trainer:
         self._polyak()
 
         stats = {"td_loss": float(td_loss.detach()), "grad_norm": float(grad_norm)}
+        stats.update({f"loss_{k}": float(v.detach()) for k, v in structure.items()})
+        if self._grad_gnn_td is not None:
+            stats["grad_gnn_td"] = self._grad_gnn_td
         if S is not None:
             stats["mean_max_membership"] = float(S.max(dim=-1).values.mean())
             stats["k_eff"] = float((S[..., 1:].sum(dim=2) > 1e-3).float().sum(dim=-1).mean())
         return stats
+
+    def _maybe_measure_gnn_gradient(self, td_loss: torch.Tensor) -> None:
+        """Measure ||grad of L_TD at the membership network||, every Nth update.
+
+        It needs a second partial backward pass, so it is sampled rather than
+        computed every step. It stays None for methods whose memberships are
+        fixed (every control) or detached, where it is identically zero by
+        construction and the unit tests already pin that.
+        """
+        self._learn_steps += 1
+        every = int(self.train_cfg.get("diagnostics_every", 10))
+        membership = getattr(self.mixer, "membership", None)
+        if membership is None or getattr(self.mixer, "detach", False):
+            return
+        if self._learn_steps % every:
+            return
+        params = [p for p in membership.parameters() if p.requires_grad]
+        if not params:
+            return
+        grads = torch.autograd.grad(td_loss, params, retain_graph=True, allow_unused=True)
+        total = sum(float(g.pow(2).sum()) for g in grads if g is not None)
+        self._grad_gnn_td = total**0.5
 
     def updates_for(self, env_steps_collected: int) -> int:
         """How many gradient steps to take after collecting ``env_steps_collected``.
@@ -283,6 +332,8 @@ class Trainer:
         if S is not None:
             row["mean_max_membership"] = float(S.max(dim=-1).values.mean())
             row["k_eff"] = float((S[..., 1:].sum(dim=2) > 1e-3).float().sum(dim=-1).mean())
+        if self._grad_gnn_td is not None:
+            row["grad_gnn_td"] = self._grad_gnn_td
         return self.logger.log(**row)
 
     # -- checkpointing -----------------------------------------------------

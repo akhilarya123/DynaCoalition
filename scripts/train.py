@@ -43,6 +43,13 @@ def main() -> None:
     p.add_argument("--stub", action="store_true", help="use the steppable stub env, not VMAS")
     p.add_argument("--eval-every", type=int, default=None, help="env steps between evaluations")
     p.add_argument(
+        "--set",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="override any config key by dotted path, e.g. --set train.td_lambda=0.6",
+    )
+    p.add_argument(
         "--resume",
         action="store_true",
         help="continue from the run's latest checkpoint instead of starting over",
@@ -56,6 +63,17 @@ def main() -> None:
         cfg.setdefault("train", {})["num_envs"] = args.num_envs
     if args.eval_every is not None:
         cfg.setdefault("eval", {})["every_env_steps"] = args.eval_every
+    for override in args.set:
+        key, _, raw = override.partition("=")
+        if not raw:
+            raise SystemExit(f"--set needs KEY=VALUE, got {override!r}")
+        import yaml
+
+        *path, leaf = key.split(".")
+        node = cfg
+        for part in path:
+            node = node.setdefault(part, {})
+        node[leaf] = yaml.safe_load(raw)
     cfg["seed"] = args.seed
 
     set_seed(args.seed)

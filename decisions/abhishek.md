@@ -499,11 +499,17 @@ numpy 2.5.5 — a newer stack than you tested on):
 
 ## 7. My open items
 
-- **Written:** `qmix.py`, `vdn.py`, `flat.py`, `rnn_agent.py`, `envs/stub.py`,
-  `train/{config,replay,schedules,targets,logging,loop}.py`, `scripts/train.py`
-  (+ `configs/algo/{qmix,vdn}.yaml`, `test_mixers.py`, `test_train.py`).
-- **Not yet written:** `graph_net.py`, `coalition_mix.py`, `losses/structure.py` — the method
-  itself, which comes after Sync A.
+- **Written:** the whole of Sets 1-4 on my side. Baselines (`qmix.py`, `vdn.py`, `flat.py`), the
+  training system (`rnn_agent.py`, `envs/stub.py`, `train/*`, `scripts/train.py`,
+  `scripts/benchmark.py`), and **the method**: `membership/graph_net.py`,
+  `mixers/coalition_mix.py`, `losses/structure.py`, plus `configs/algo/{qmix,vdn,full,detached}.yaml`.
+- **Validated:** all seven `Architecture.md` Section 10 unit tests pass, in
+  `tests/test_coalition_mix.py` (20 tests). They need no environment, so the method is verified
+  independently of Sync A. End to end on the stub, `full` logs `grad_gnn_td = 0.0167` while
+  `detached` logs nothing -- the TD gradient reaches the memberships in one variant and not the
+  other, which is the experiment.
+- **Also added:** TD(lambda) returns (`EXPERIMENT_PLAN.md` Section 2 asked for it and I had
+  skipped it), checkpoint/resume, and `--set` config overrides for sweeps.
 - **Order change:** I am driving at **Sync A before building CoalitionMix**. The go/no-go asks
   whether anything can learn on the chosen physics, and until that is answered the coalition mixer
   has nowhere to run. QMIX + agent + replay + loop on the real env is work we need anyway (QMIX is
@@ -549,3 +555,10 @@ numpy 2.5.5 — a newer stack than you tested on):
   is punished. Replaced my clipped-shaping proposal with extending the shaping potential, which
   keeps Ng et al.'s policy-invariance guarantee; clipping would have created a farmable cycle that
   respawn makes attractive.
+- **Method implemented (Sets 3-4):** `graph_net.py` (fixed affinity + message passing over it,
+  reading `sg(h)`), `coalition_mix.py` (pooling, one shared monotone `g` with the `-g(0)` offset,
+  the `g_bg` background head, `detach` covering everything downstream of `S`), and
+  `losses/structure.py` (cut, cap, sharpness, temporal, all masked and all on the un-detached `S`).
+  20 unit tests covering monotonicity, the detach ablation, slot permutation invariance, empty
+  slots, background gradient, the cut loss recovering planted partitions, and `sg(h)`. Wired the
+  structure losses and the `grad_gnn_td` saturation diagnostic into the loop. 237 tests passing.

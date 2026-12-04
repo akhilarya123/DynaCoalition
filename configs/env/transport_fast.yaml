@@ -1,0 +1,30 @@
+# FAST ITERATION setting. Same task structure, smaller and shorter, so an
+# experiment takes minutes instead of hours.
+#
+# It keeps what the research question needs -- several packages, about three
+# agents per package, so coalitions are meaningful -- and drops what only costs
+# time: N=6/M=2 instead of 12/4, and 100-step episodes instead of 200.
+# K = N/2 = 3 > M = 2, so the slot rule still holds.
+#
+# Use it to choose between ideas, then confirm the winner at N=12. Numbers from
+# here are not results; they are for picking what to run properly.
+
+env:
+  target: dc.envs.transport:TransportEnv
+  n_agents: 6
+  n_packages: 2          # M = N/3
+  obs_dim: 16            # 4 + 6k, k = obs_k_packages
+  state_dim: 34          # 4N + 4M + 2
+  x_dim: 7
+  n_actions: 5
+  episode_limit: 100
+  physics:
+    obs_k_packages: 2
+    agent_u_multiplier: 2.0
+    package_mass: 3.0
+    package_friction: 0.93
+    shaping_factor: 100.0    # stock VMAS value
+    delivery_bonus: 25.0
+    collision_penalty: 0.0
+
+k_slots: null

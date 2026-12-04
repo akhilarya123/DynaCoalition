@@ -241,9 +241,10 @@ def validate_memberships(
         raise ContractError(f"S has shape {got}, expected {want} = (B, T, N, K+1)")
     if _dtype_kind(S) != "float":
         raise ContractError(f"S must be floating point, got dtype {getattr(S, 'dtype', '?')}")
-    if float(S.min()) < -tol:
-        raise ContractError(f"S has negative entries (min {float(S.min()):.3e})")
-    drift = float(abs(S.sum(-1) - 1.0).max())
+    detached = S.detach() if hasattr(S, "detach") else S
+    if float(detached.min()) < -tol:
+        raise ContractError(f"S has negative entries (min {float(detached.min()):.3e})")
+    drift = float(abs(detached.sum(-1) - 1.0).max())
     if drift > tol:
         raise ContractError(f"S rows must sum to 1; worst row is off by {drift:.3e}")
 
