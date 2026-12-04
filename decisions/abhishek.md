@@ -501,6 +501,50 @@ are defined as fractions of the training budget, so a 120k-step smoke compresses
 schedule 16x and `beta_sharp` crosses zero after 77k steps instead of 1.3M. The first "fix" looked
 like it failed when it had only been fast-forwarded.
 
+### 3.13 First key experiment: the method works, and Full vs Detached is a dead heat
+
+Fast setting with potential shaping, 2M steps, **one seed each**, so this is a signal and not yet a
+result.
+
+| | packages by fifth | last-10 evals |
+|---|---|---|
+| **full** | 0.008, 0.039, 0.570, 0.898, **1.000** | **1.0063** |
+| **detached** | 0.008, 0.078, 0.484, 0.914, **0.984** | **1.0125** |
+| QMIX, same setting | 0.016, 0.016, 0.023, 0.117, 0.234 | 0.313 |
+| dribble heuristic | -- | 0.75 |
+
+**CoalitionMix beats flat QMIX by about 3.2x** on the same env, seed and budget, and both variants
+**beat VMAS's own hand-coded heuristic**. That is the method result, and it is a good one.
+
+**On the research question, the two variants are indistinguishable in performance**: 1.0063 vs
+1.0125. But they are *not* doing the same thing, which is the interesting part:
+
+| | ARI(contact) | ARI(all) | switch rate | k_eff | mean max membership |
+|---|---|---|---|---|---|
+| full | 0.310 | 0.154 | **0.044** | 3.00 | 0.445 |
+| detached | 0.313 | 0.144 | **0.000** | 2.07 | 0.642 |
+
+**Detached's switch rate is exactly zero**: its grouping is completely static, the argmax assignment
+never changing between timesteps anywhere in evaluation. Full's groups move, use three coalitions
+rather than two, and stay softer. So reward-shaped grouping produces *measurably different* groups
+of *equal quality* (ARI 0.310 vs 0.313) and *equal usefulness* (packages 1.006 vs 1.013).
+
+That lands on a pre-registered row of `EXPERIMENT_PLAN.md` Section 8:
+
+> TD gradient healthy, memberships soft, groupings differ, performance equal -> **Real finding:
+> reward reshapes groups but doesn't improve performance. Report it.**
+
+And the diagnostics back that reading rather than a training failure: `grad_gnn_td` was 7.68
+mid-run, memberships never saturated, `k_eff` stayed at or above 2.
+
+Two of our own success criteria are missed, honestly reported: ARI(contact) is 0.31 against a 0.5
+target, and "stable but not frozen" (switch rate <= 0.02) fails in **both** directions -- Full too
+switchy at 0.044, Detached literally frozen at 0.000.
+
+**Next:** five seeds, which is what turns this into a result. `scripts/run_grid.py` runs the
+must-run set (QMIX, Full, Detached x 5 seeds, paired, same machine) with bounded concurrency and
+skips runs that already finished, so it can be stopped and restarted.
+
 ---
 
 ## 4. What I changed in your files
