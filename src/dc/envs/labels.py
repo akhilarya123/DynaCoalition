@@ -24,7 +24,10 @@ from __future__ import annotations
 
 from typing import Any
 
-__all__ = ["box_signed_distance", "contact_gaps", "labels_from_gaps", "contact_labels", "on_goal"]
+from dc.membership._xp import arange, f32  # numpy/torch shim
+
+__all__ = ["box_signed_distance", "contact_gaps", "labels_from_gaps", "contact_labels", "on_goal",
+           "hit_positions"]
 
 
 def _backend(x: Any):
@@ -113,3 +116,24 @@ def on_goal(pkg_pos: Any, goal_pos: Any, goal_radius: float) -> Any:
     """
     d = pkg_pos - goal_pos[..., None, :]
     return ((d**2).sum(-1) ** 0.5) <= goal_radius
+
+
+def hit_positions(agent_pos: Any, pkg_pos: Any, goal_pos: Any, offset: float) -> Any:
+    """Where each agent should stand to push its nearest package toward the goal.
+
+    For agent *i*: take its nearest package (by centre distance; first index on ties),
+    then the point ``offset`` behind that package, on the line from the goal through the
+    package. This is the "hit position" of VMAS's dribble heuristic, and it matches
+    ``scripts/heuristic_ceiling.py`` (``offset = package half-size + agent radius``).
+
+    ``agent_pos`` ``(..., N, 2)``, ``pkg_pos`` ``(..., M, 2)``, ``goal_pos`` ``(..., 2)``.
+    Returns ``(..., N, 2)``.
+    """
+    d = agent_pos[..., :, None, :] - pkg_pos[..., None, :, :]  # (..., N, M, 2)
+    nearest = ((d**2).sum(-1) ** 0.5).argmin(-1)  # (..., N)
+    pick = f32(nearest[..., None] == arange(pkg_pos.shape[-2], like=nearest))  # (..., N, M)
+    mine = (pick[..., None] * pkg_pos[..., None, :, :]).sum(-2)  # (..., N, 2): nearest package
+    to_goal = goal_pos[..., None, :] - mine
+    n = ((to_goal**2).sum(-1) ** 0.5)[..., None]
+    n = n * f32(n >= 1e-8) + 1e-8 * f32(n < 1e-8)  # clamp(min=1e-8), as the heuristic does
+    return mine - (to_goal / n) * offset

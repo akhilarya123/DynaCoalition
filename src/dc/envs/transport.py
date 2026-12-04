@@ -10,7 +10,26 @@ What changed from stock VMAS (EXPERIMENT_PLAN.md Section 1):
   nearest packages (so ``obs_dim = 4 + 6 * k`` and it does not grow with M).
 * Ground-truth contact labels (``gt_coalitions``) every step, from
   :mod:`dc.envs.labels`.
-* Shared team reward = progress shaping + delivery bonus - collision penalty.
+* Shared team reward = potential-based progress shaping + delivery bonus - collision penalty.
+  Optional extras, all off by default (see ``Reward options`` below).
+
+Reward options (added after Sync A, EXPERIMENT_PLAN.md Section 1). Package shaping is
+``Phi(s') - Phi(s)`` with ``Phi = -shaping_factor * sum_k dist(package_k, goal)``, as in stock
+VMAS; it is re-baselined at a respawn so the teleport earns or costs nothing.
+
+* ``agent_shaping_factor`` (default 0 = off): adds ``-w2 * sum_i dist(agent_i, hit_i)`` to Phi,
+  where ``hit_i`` is the point behind agent i's nearest package, opposite the goal
+  (:func:`dc.envs.labels.hit_positions`, the dribble heuristic's hit position). It pays agents
+  for getting on the correct side of a package, the behaviour random exploration never finds.
+  It is re-baselined at a respawn exactly like the package term, otherwise every delivery would
+  be charged for the crew being far from the new package.
+* ``shaping_gamma`` (default 1.0 = stock): ``Phi(s') -> gamma * Phi(s')``. Only ``gamma`` equal to
+  the learner's discount makes the shaping exactly policy-invariant (Ng et al., 1999); stock
+  VMAS uses 1.0. Over a full push journey the two differ by about 25% in discounted value.
+* ``TransportEnv.set_package_spawn_radius(r)`` (curriculum): respawned and reset packages land
+  within ``r`` of the goal instead of anywhere in the arena (usable from about r = 0.6 at N = 12 and
+  0.8 at N = 24; smaller rings run out of room, and ``curriculum_fallbacks`` counts how often). Runtime-only on purpose: call it on
+  the TRAINING env, never on the evaluation env, which must stay at full difficulty.
 
 Randomness: the env owns a ``torch.Generator`` seeded from ``seed``. Reset layouts
 (VMAS draws them from torch's global RNG) run inside a forked global-RNG block seeded
@@ -36,10 +55,11 @@ the ``(B, T+1, ...)`` replay batch is the replay buffer's job
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from dc.contracts import ContractError, EnvSpec
-from dc.envs.labels import contact_labels, on_goal
+from dc.envs.labels import contact_labels, hit_positions, on_goal
 
 __all__ = ["TransportEnv", "TransportScenario", "state_dim_for", "obs_dim_for", "rollout_to_batch"]
 
@@ -76,22 +96,31 @@ def _make_scenario_class():
             self.n_packages = kwargs.pop("n_packages", 4)
             self.package_width = kwargs.pop("package_width", 0.15)
             self.package_length = kwargs.pop("package_length", 0.15)
-            self.package_mass = kwargs.pop("package_mass", 50.0)
-            self.agent_u_multiplier = kwargs.pop("agent_u_multiplier", 0.6)
+            self.package_mass = kwargs.pop("package_mass", 3.0)
+            self.agent_u_multiplier = kwargs.pop("agent_u_multiplier", 2.0)
             self.agent_radius = kwargs.pop("agent_radius", 0.03)
             self.goal_radius = kwargs.pop("goal_radius", 0.15)
-            self.shaping_factor = kwargs.pop("shaping_factor", 10.0)
+            self.shaping_factor = kwargs.pop("shaping_factor", 100.0)
             self.delivery_bonus = kwargs.pop("delivery_bonus", 5.0)
-            self.collision_penalty = kwargs.pop("collision_penalty", 0.01)
+            self.collision_penalty = kwargs.pop("collision_penalty", 0.0)
             self.contact_threshold = kwargs.pop("contact_threshold", 0.02)
             # Coulomb-style kinetic friction on packages (VMAS ``linear_friction``,
             # a deceleration in units/s^2; friction force = coeff * mass). None = off.
             # Gives a real "need >= theta pushers" threshold: motion needs
             # k * agent_u_multiplier > package_friction * package_mass.
-            self.package_friction = kwargs.pop("package_friction", None)
+            self.package_friction = kwargs.pop("package_friction", 0.93)
             self.obs_k = kwargs.pop("obs_k_packages", 2)
             env_seed = int(kwargs.pop("env_seed", 0))
+            self.agent_shaping_factor = float(kwargs.pop("agent_shaping_factor", 0.0))
+            self.shaping_gamma = float(kwargs.pop("shaping_gamma", 1.0))
+            hit_offset = kwargs.pop("hit_offset", None)
             ScenarioUtils.check_kwargs_consumed(kwargs)
+            if self.agent_shaping_factor < 0:
+                raise ContractError(f"agent_shaping_factor must be >= 0, got {self.agent_shaping_factor}")
+            if not 0.0 < self.shaping_gamma <= 1.0:
+                raise ContractError(f"shaping_gamma must be in (0, 1], got {self.shaping_gamma}")
+            self.spawn_radius: float | None = None  # curriculum; set via TransportEnv.set_package_spawn_radius
+            self.spawn_fallbacks = torch.zeros(batch_dim, device=device)  # packages the ring could not hold
             if self.n_packages < self.obs_k:
                 raise ContractError(f"need n_packages >= obs_k_packages ({self.obs_k})")
 
@@ -103,6 +132,8 @@ def _make_scenario_class():
             self.world_semidim = 1.0
             self.half_extents = (self.package_length / 2, self.package_width / 2)
             self.pkg_circum = (self.half_extents[0] ** 2 + self.half_extents[1] ** 2) ** 0.5
+            # stand this far behind a package centre: half-size + agent radius (= the dribble heuristic's)
+            self.hit_offset = float(hit_offset) if hit_offset is not None else max(self.half_extents) + self.agent_radius
             pad = 2 * self.agent_radius + max(self.package_length, self.package_width)
 
             world = World(
@@ -142,6 +173,8 @@ def _make_scenario_class():
 
             e = batch_dim
             self.shaping = torch.zeros(e, self.n_packages, device=device)
+            self.agent_shaping = torch.zeros(e, device=device)  # agent-positioning baseline (E,)
+            self._parts = {k: torch.zeros(e, device=device) for k in ("package", "agent", "bonus", "collision")}
             self.delivered_total = torch.zeros(e, device=device)
             self.delivered_now = torch.zeros(e, device=device)
             self.delivered_mask = torch.zeros(e, self.n_packages, dtype=torch.bool, device=device)
@@ -206,21 +239,74 @@ def _make_scenario_class():
                     y_bounds=(-self.world_semidim, self.world_semidim),
                     occupied_positions=occupied,
                 )
+            if self.spawn_radius is not None:
+                self._place_packages_near_goal(env_index)
             dist = (self.pkg_pos() - self.goal_pos()[:, None, :]).norm(dim=-1)
             sel = slice(None) if env_index is None else env_index
             self.shaping[sel] = (dist * self.shaping_factor)[sel]
+            self.agent_shaping[sel] = self._agent_potential()[sel]
+            for part in self._parts.values():
+                part[sel] = 0.0
             self.delivered_total[sel] = 0.0
             self.delivered_now[sel] = 0.0
             self.delivered_mask[sel] = False
             self._rew[sel] = 0.0
             self._refresh_obs()
 
+        # ------------------------------------------------- potentials, curriculum
+        def _agent_potential(self):
+            """``w2 * sum_i dist(agent_i, hit_i)`` per env (zeros when the term is off)."""
+            if self.agent_shaping_factor == 0.0:
+                return torch.zeros(self.world.batch_dim, device=self.world.device)
+            ap = self.agent_pos()
+            hit = hit_positions(ap, self.pkg_pos(), self.goal_pos(), self.hit_offset)
+            return (ap - hit).norm(dim=-1).sum(-1) * self.agent_shaping_factor
+
+        def _polar_candidates(self, shape, goal_b):
+            """Uniform-by-area points in the ring ``[r_min, spawn_radius]`` around the goal: ``shape + (2,)``."""
+            r_min = self.goal_radius + self.pkg_circum + 0.05
+            r_max = max(self.spawn_radius, r_min + 0.02)
+            u = torch.rand(*shape, 2, device=self.world.device, generator=self._rng)
+            r = torch.sqrt(r_min**2 + u[..., 0] * (r_max**2 - r_min**2))
+            th = u[..., 1] * (2 * math.pi)
+            return goal_b + torch.stack([r * torch.cos(th), r * torch.sin(th)], dim=-1)
+
+        def _place_packages_near_goal(self, env_index=None, tries: int = 32):
+            """Curriculum reset: put every package in the ring around the goal, not overlapping each other."""
+            e, m, dev = self.world.batch_dim, self.n_packages, self.world.device
+            lim, goal = self.world_semidim, self.goal_pos()
+            placed = torch.full((e, m, 2), float("inf"), device=dev)  # unplaced = infinitely far
+            r_min = self.goal_radius + self.pkg_circum + 0.05
+            sep = 2 * self.pkg_circum + 0.02
+            fallbacks = torch.zeros(e, device=dev)
+            for k in range(m):
+                ring = self._polar_candidates((e, tries), goal[:, None, :])  # (E, R, 2)
+                arena = (torch.rand(e, tries, 2, device=dev, generator=self._rng) * 2 - 1) * lim
+                cand = torch.cat([ring, arena], dim=1)  # ring first; arena-wide spots only if the ring is full
+                inside = (cand.abs() <= lim).all(-1)
+                off_goal = (cand - goal[:, None, :]).norm(dim=-1) >= r_min
+                d_oth = (cand[:, :, None, :] - placed[:, None, :, :]).norm(dim=-1)  # (E, 2R, M)
+                ok = inside & off_goal & (d_oth >= sep).all(-1)
+                first = ok.int().argmax(-1)  # first valid candidate (0 if none: very rare)
+                fallbacks += (first >= tries).float()  # ring was full: used an arena-wide spot
+                pick = torch.gather(cand, 1, first[:, None, None].expand(e, 1, 2)).squeeze(1)
+                placed[:, k] = pick.clamp(-lim, lim)
+            self.spawn_fallbacks = fallbacks
+            for k, p in enumerate(self.packages):
+                if env_index is None:
+                    p.set_pos(placed[:, k], batch_index=None)
+                else:
+                    p.set_pos(placed[env_index, k], batch_index=env_index)
+
         # ------------------------------------------------------ game logic
         def post_step(self):
+            g = self.shaping_gamma
             pkg, goal = self.pkg_pos(), self.goal_pos()
             dist = (pkg - goal[:, None, :]).norm(dim=-1)  # (E,M)
             shaping = dist * self.shaping_factor
-            progress = (self.shaping - shaping).sum(-1)
+            r_pkg = (self.shaping - g * shaping).sum(-1)  # Phi(s') - Phi(s), Phi = -shaping
+            a_pot = self._agent_potential()  # (E,), pre-respawn state
+            r_agent = self.agent_shaping - g * a_pot
             delivered = on_goal(pkg, goal, self.goal_radius)  # (E,M) bool
             n_del = delivered.sum(-1).float()
 
@@ -229,14 +315,19 @@ def _make_scenario_class():
             eye = torch.eye(self.n_agents, dtype=torch.bool, device=d.device)
             n_coll = ((d < 2 * self.agent_radius) & ~eye).sum((1, 2)).float() / 2
 
-            self._rew = progress + self.delivery_bonus * n_del - self.collision_penalty * n_coll
+            bonus, coll = self.delivery_bonus * n_del, -self.collision_penalty * n_coll
+            self._rew = r_pkg + r_agent + bonus + coll
+            self._parts = {"package": r_pkg, "agent": r_agent, "bonus": bonus, "collision": coll}
             self.shaping = shaping
+            self.agent_shaping = a_pot
             self.delivered_now = n_del
             self.delivered_mask = delivered.clone()  # (E, M): package k <-> gt label k + 1
             self.delivered_total = self.delivered_total + n_del
 
             if bool(delivered.any()):
                 self._respawn(delivered)
+                # the teleport moves every hit position: re-baseline so it earns or costs nothing
+                self.agent_shaping = torch.where(delivered.any(-1), self._agent_potential(), self.agent_shaping)
             self._refresh_obs()
 
         def _respawn(self, delivered, tries: int = 16):
@@ -244,15 +335,20 @@ def _make_scenario_class():
             e, m = delivered.shape
             dev = delivered.device
             lim = self.world_semidim
-            cand = (torch.rand(e, m, tries, 2, device=dev, generator=self._rng) * 2 - 1) * lim
+            if self.spawn_radius is not None:
+                tries = max(tries, 32)  # a ring is a tighter target than the whole arena
             pkg, goal = self.pkg_pos(), self.goal_pos()
+            if self.spawn_radius is None:
+                cand = (torch.rand(e, m, tries, 2, device=dev, generator=self._rng) * 2 - 1) * lim
+            else:
+                cand = self._polar_candidates((e, m, tries), goal[:, None, None, :])
             d_goal = (cand - goal[:, None, None, :]).norm(dim=-1)  # (E,M,R)
             d_oth = (cand[:, :, :, None, :] - pkg[:, None, None, :, :]).norm(dim=-1)  # (E,M,R,M)
             self_mask = torch.eye(m, dtype=torch.bool, device=dev)[None, :, None, :]
             ok_oth = ((d_oth >= 2 * self.pkg_circum + 0.02) | self_mask).all(-1)
-            ok = (d_goal >= self.goal_radius + self.pkg_circum + 0.05) & ok_oth
+            ok = (d_goal >= self.goal_radius + self.pkg_circum + 0.05) & ok_oth & (cand.abs() <= lim).all(-1)
             first = ok.int().argmax(-1)  # first valid candidate (0 if none: rare)
-            new = torch.gather(cand, 2, first[..., None, None].expand(e, m, 1, 2)).squeeze(2)
+            new = torch.gather(cand, 2, first[..., None, None].expand(e, m, 1, 2)).squeeze(2).clamp(-lim, lim)
             for k, p in enumerate(self.packages):
                 hit = delivered[:, k : k + 1]  # (E,1)
                 p.set_pos(torch.where(hit, new[:, k], p.state.pos), batch_index=None)
@@ -394,6 +490,25 @@ class TransportEnv:
             "gt_coalitions": sc.gt_coalitions(),
         }
 
+    def set_package_spawn_radius(self, radius: float | None) -> None:
+        """Curriculum: spawn packages within ``radius`` of the goal (``None`` = anywhere in the arena).
+
+        Takes effect at the next reset or respawn. Call it on the TRAINING env only; the evaluation
+        env must stay at full difficulty or its returns are not comparable across methods.
+        """
+        if radius is not None and radius <= 0:
+            raise ContractError(f"radius must be positive or None, got {radius}")
+        self.scenario.spawn_radius = None if radius is None else float(radius)
+
+    @property
+    def package_spawn_radius(self) -> float | None:
+        return self.scenario.spawn_radius
+
+    @property
+    def curriculum_fallbacks(self) -> Any:
+        """``(E,)`` count, at the last reset, of packages the ring around the goal had no room for."""
+        return self.scenario.spawn_fallbacks.clone()
+
     def reset(self) -> dict[str, Any]:
         self._env.reset()
         self._t = 0
@@ -421,6 +536,11 @@ class TransportEnv:
             "delivered_total": sc.delivered_total.clone(),
             "delivered_mask": sc.delivered_mask.clone(),  # (E, M) bool; True at k = package k delivered
             "truncated": done.clone(),  # time limit only: bootstrap-vs-terminal is the loop's call
+            # the reward split into its terms; they sum to the reward. (E,) each.
+            "reward_package": sc._parts["package"].clone(),
+            "reward_agent": sc._parts["agent"].clone(),
+            "reward_bonus": sc._parts["bonus"].clone(),
+            "reward_collision": sc._parts["collision"].clone(),
         }
         return self._data(), sc._rew.clone().unsqueeze(-1), done, info
 

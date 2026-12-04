@@ -12,6 +12,11 @@ section 1.2 and is **not yet run on a machine with torch**: my sandbox cannot in
 yours. Abhishek's last report (WSL2, torch 2.15, pandas 3.1.2): my side passes apart from one flaky test, now fixed.
 Nothing has been trained yet; Sync A (does anything learn?) is next and is waiting on his training loop.
 
+**Since Sync A:** Abhishek's training loop runs on the real env and QMIX learns to stand still. His
+`scripts/heuristic_ceiling.py` shows the env is fine and the reward is deceptive (section 3.4). I added opt-in
+reward options and a curriculum, fixed the code defaults, and dropped the scripted baseline I had started in favour
+of his. All of that is written and numpy-checked but **not yet run with torch**.
+
 *This file is updated after every set. See the update log at the end.*
 
 ---
@@ -145,7 +150,7 @@ data, reward, done, info = env.step(actions)      # actions: (E, N) ints in [0, 
 | **Where game logic runs** | VMAS `post_step()`: progress, delivery, respawn | `post_step` runs after physics and before observations are built, so observations never show a stale package after a delivery. |
 | **Delivery** | Package *centre* inside the goal circle (radius 0.15) | Deterministic and easy to test. Slightly stricter than VMAS's box-vs-circle overlap. |
 | **Respawn** | Delivered package jumps to a random valid spot and its velocity, rotation and spin are zeroed. Rejection sampling over 16 candidates: not near the goal, not overlapping other packages. Agents are ignored. | Forces coalitions to re-form inside an episode. If no candidate is valid (rare) it falls back to the first one, which could overlap something. I did not measure how rare. |
-| **Reward** | `shaping_factor * progress toward goal` + `delivery_bonus` per delivery − `collision_penalty` per overlapping agent pair. Defaults: 10, 5, 0.01. **All three are placeholders, not tuned.** | Progress is re-baselined on respawn, so the teleport does not create a fake reward. Caveat: agents pushing side by side touch each other, so the collision penalty slightly discourages the behaviour we want. It is small, but flagged. |
+| **Reward** | `shaping_factor * progress toward goal` + `delivery_bonus` per delivery − `collision_penalty` per overlapping agent pair. Defaults are now 100, 5, 0 (stock VMAS constants plus our small bonus; **the bonus is not tuned**). Options in section 3.4. | Progress is re-baselined on respawn, so the teleport does not create a fake reward. The collision term was my own placeholder, cost about 8 per episode, and is now 0. |
 | **Teams** | One goal per episode, random spawn; M = N/3 packages; each package a 0.15 × 0.15 box | Matches the plan. N=24 uses the same constants as N=12 and **has not been separately probed**. |
 
 ### 3.3 Ground-truth labels (what ARI is scored against)
@@ -158,6 +163,46 @@ data, reward, done, info = env.step(actions)      # actions: (E, N) ints in [0, 
 - The 0.02 threshold is my choice, not from the plan. Raising it makes "contact" more generous and ARI-contact scores more agents.
 
 ---
+
+### 3.4 Reward options and curriculum (after Sync A)
+
+**Why.** Sync A did not pass: QMIX learns to stand still. Abhishek's `heuristic_ceiling.py` ports VMAS's dribble
+controller and delivers 2.38 of 4 packages per episode on the real physics, so the env supports the behaviour. His
+diagnosis, which I accept: the reward is *deceptive*. Competent play scores about +276, standing still 0, and approaching a
+package without first getting behind it about -172, and random exploration only ever produces the third case.
+
+All options are opt-in and default to the stock behaviour, so existing runs are unchanged unless a config sets them.
+
+| Option | What it does | Default | Caveat |
+|---|---|---|---|
+| **Stock constants** | `shaping_factor 100`, `collision_penalty 0`, `delivery_bonus 5` | now the code and yaml defaults | The bonus is mine and untuned. |
+| **`agent_shaping_factor` (w2)** | Adds `-w2 * sum_i dist(agent_i, hit_i)` to the potential, where `hit_i` is the point behind agent i's nearest package, opposite the goal (`labels.hit_positions`). Pays agents for getting on the correct side of a package. Start near 10 (10% of `shaping_factor`). | 0 (off) | See "judgment calls" below. |
+| **`shaping_gamma`** | `gamma * Phi(s') - Phi(s)` instead of `Phi(s') - Phi(s)`. | 1.0 (stock) | Exact policy invariance needs gamma equal to the learner's. Over one full push journey the discounted shaping is 68.1 under the stock form and 90.6 under the exact form, a 25% gap, so "provably doesn't move" is only approximate for the stock form. The exact form also pays `(1 - gamma) * Phi` per idle step (+3 per step at `Phi = 300`), which changes every logged return. |
+| **Curriculum** | `TransportEnv.set_package_spawn_radius(r)`: reset and respawned packages land within `r` of the goal. `curriculum_fallbacks` counts packages the ring had no room for. | None (arena-wide) | Runtime-only on purpose: call it on the **training** env only. The evaluation env must stay at full difficulty or returns are not comparable. All methods must share the same schedule. |
+| **`info["reward_*"]`** | `reward_package`, `reward_agent`, `reward_bonus`, `reward_collision`, each `(E,)`; they sum to the reward. | always present | Lets the loop log what each term contributes. |
+
+**Judgment calls and honest caveats**
+
+- **Respawn re-baselining.** The shaping is not a pure potential difference across a respawn: the teleport jump is zeroed for
+  both the package term and the agent term. If it were not, a delivery would be charged for the package (and for the crew's
+  hit positions) jumping far away, roughly -3 * w2 for the agent term. The consequence is that a delivery earns about
+  `shaping_factor * distance travelled` plus the bonus, an effectively larger delivery reward that scales with the (exogenous)
+  spawn distance. No loop can farm it, since the spawn point is not controllable, but it is not the textbook
+  invariance either. This applies to the current code as well, not only to the new option.
+- **Research-validity cost of the agent term.** It pays everyone for standing near their nearest package, which hands
+  spatial grouping to the reward that **all** methods optimise. That can shrink the Full-vs-Detached gap, because
+  structure-only grouping becomes a better predictor of return. All methods share it, so it is not unfair, but the report must
+  say so, and a curriculum-only run is the clean comparison.
+- **Curriculum radii.** Measured with a numpy replica of the sampler: at radius 0.6, 2% of N=12 worlds need the arena-wide
+  fallback and 36% of N=24 worlds do; at 0.8 it is 0.2% and 10%; below about 0.5 the N=24 ring cannot hold 8 packages. With the
+  fallback, every placement stayed valid (no overlaps, inside the arena, off the goal). Use at least 0.6 for N=12 and 0.8 for N=24.
+- **Nothing here is tuned.** `w2` and the radius schedule need short probe runs; I have no evidence yet for any value.
+
+**Evidence.** In numpy: `hit_positions` equals the dribble heuristic's `hit_pos` to 1e-12 on random data (including the
+package-on-goal case), and torch/numpy parity has a gated test. The sampler statistics above come from the numpy replica. **Not run:**
+`tests/test_reward.py` (the potential property tests: approaching pays exactly the distance closed, a back-and-forth loop nets
+zero, a respawn does not charge the crew, the gamma form pays `(1-gamma)*Phi`; plus curriculum placement, respawn, RNG isolation and
+bad arguments). The first run on a machine with torch is the real check.
 
 ## 4. Physics tuning (Set 2)
 
@@ -186,6 +231,8 @@ Estimated steps to carry a package 1 unit (from the probe runs on my machine):
 | **C**: `u=2.0`, mass 3, friction 1.27 | 200 | 106 | 68 | Weaker threshold effect than B. |
 
 **Chosen constants (in both yaml files):** `agent_u_multiplier=2.0`, `package_mass=3.0`, `package_friction=0.93`.
+They are now also the **code defaults** in `transport.py`; before, a bare `TransportEnv(spec)` silently built the placeholder
+physics this probe ruled out. `physics_probe`'s "friction off" rows now pass `package_friction=None` explicitly for that reason.
 
 `package_friction` is a knob I added to `transport.py`. It sets VMAS's Coulomb-style `linear_friction`
 on packages, so a package only moves once `k * u > friction * mass`. **This is a deviation from "stock physics"**:
@@ -403,11 +450,10 @@ seeds; one row per evaluation; empty cells for metrics a method cannot report (Q
 
 ## 10. What comes next (my side)
 
-1. **Sync A support.** Abhishek is driving QMIX + agent + replay + loop on the real env before building `CoalitionMix`.
-   My part is making sure the env is not what stops anything learning. A scripted "walk to the nearest package and push it
-   to the goal" policy would show, without any learner, whether coordinated pushing delivers packages on the chosen
-   physics and what return and delivery counts the reward constants produce. That is a stronger pre-check than the physics
-   probe. Not started; I would do it next.
+1. **Choose the reward once, then run the grid.** A reward change invalidates every Sync A run, and the must-run grid is
+   about 33 machine-hours, so the plan is short (~13 minute) probes first: stock constants (Abhishek's run in progress),
+   plus the agent potential, plus the curriculum, then freeze. The options are in section 3.4. The scripted baseline I
+   started is dropped; `scripts/heuristic_ceiling.py` answers the same question on real physics (2.38 of 4 delivered).
 2. **Set 6: unpaired runs at N=12** on the M1 (VDN, random S, nearest, position clustering). Needs his training loop.
 3. **Run the analysis on the first real `metrics.csv`** and retune what the synthetic data could not tell me (thresholds,
    axis ranges).
@@ -445,3 +491,9 @@ Use `python -m pytest`, not bare `pytest`. On my machine bare `pytest` resolved 
   §5.1, extended to reset layouts and the VMAS global-seed side effect), `delivered_mask` (his §5.2), a fix for my flaky
   `test_load_metrics_round_trips_a_root_of_runs`, and `tests/test_vast_smoke.py`. VAST-spatial is now complete. The new
   torch-side tests have not been run yet.
+- **Post-Sync A (reward):** added opt-in `agent_shaping_factor`, `shaping_gamma` and the curriculum setter, `info["reward_*"]`
+  parts, `labels.hit_positions`, `tests/test_reward.py`. Changed the code defaults to the chosen physics and stock reward
+  constants (a bare `TransportEnv(spec)` no longer builds the ruled-out placeholder physics), fixed the probe's
+  "friction off" rows for that, and rewrote both env yamls. Dropped my scripted baseline in favour of
+  `heuristic_ceiling.py`. Abhishek's reconstructed `transport_n12.yaml` matched mine on every substantive constant. The torch-side
+  changes have not been run yet.

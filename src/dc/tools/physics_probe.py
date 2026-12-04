@@ -128,7 +128,7 @@ def sweep(
         episode_limit=steps,
     )
     for mass, fric in [(m, f) for m in masses for f in (frictions or [None])]:
-        extra = {} if fric is None else {"package_friction": fric}
+        extra = {"package_friction": fric}  # None = friction OFF; the env default is now config B (0.93)
         env = TransportEnv(
             spec, num_envs=num_envs, device="cpu", seed=0,
             package_mass=mass, agent_u_multiplier=u_mult, **extra,

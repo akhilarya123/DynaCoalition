@@ -15,6 +15,7 @@ from dc.envs.labels import (
     box_signed_distance,
     contact_gaps,
     contact_labels,
+    hit_positions,
     labels_from_gaps,
     on_goal,
 )
@@ -126,3 +127,55 @@ def test_torch_and_numpy_agree():
     )
     assert got.dtype == torch.int64
     assert np.array_equal(got.numpy(), want)
+
+
+# -- hit positions (the agent-positioning potential's target) ---------------------------
+
+
+def _dribble_hit_pos(agent_pos, pkg_pos, goal, pkg_r=0.075, agent_r=0.03):
+    """Line-for-line numpy copy of scripts/heuristic_ceiling.py::dribble (the hit_pos part)."""
+    d = np.linalg.norm(agent_pos[:, :, None, :] - pkg_pos[:, None, :, :], axis=-1)
+    nearest = d.argmin(-1)
+    my_pkg = np.take_along_axis(np.broadcast_to(pkg_pos[:, None], (pkg_pos.shape[0], agent_pos.shape[1]) + pkg_pos.shape[1:]),
+                                nearest[..., None, None].repeat(2, -1), axis=2).squeeze(2)
+    to_goal = goal[:, None, :] - my_pkg
+    direction = to_goal / np.clip(np.linalg.norm(to_goal, axis=-1, keepdims=True), 1e-8, None)
+    return my_pkg - direction * (pkg_r + agent_r)
+
+
+def test_hit_positions_match_the_dribble_heuristic_exactly():
+    rng = np.random.default_rng(0)
+    a, p, g = rng.uniform(-1, 1, (5, 12, 2)), rng.uniform(-1, 1, (5, 4, 2)), rng.uniform(-1, 1, (5, 2))
+    assert np.allclose(hit_positions(a, p, g, 0.105), _dribble_hit_pos(a, p, g), atol=1e-12)
+
+
+def test_hit_position_is_behind_the_nearest_package_opposite_the_goal():
+    pkg = np.array([[[0.0, 0.0]]])
+    goal = np.array([[1.0, 0.0]])
+    agent = np.array([[[-0.5, 0.3], [0.4, -0.2]]])
+    hit = hit_positions(agent, pkg, goal, 0.1)
+    assert np.allclose(hit, [[[-0.1, 0.0], [-0.1, 0.0]]])  # both agents aim at the west side
+
+
+def test_each_agent_uses_its_own_nearest_package():
+    pkgs = np.array([[[-0.8, 0.0], [0.8, 0.0]]])
+    goal = np.array([[0.0, 1.0]])  # goal straight "up" from both
+    agents = np.array([[[-0.7, 0.2], [0.7, 0.2]]])
+    hit = hit_positions(agents, pkgs, goal, 0.1)
+    assert hit[0, 0, 0] == pytest.approx(-0.8 - 0.0, abs=0.1) and hit[0, 0, 1] < 0.0  # below package 0
+    assert hit[0, 1, 0] > 0.0 and hit[0, 1, 1] < 0.0  # below package 1
+
+
+def test_package_sitting_on_the_goal_does_not_divide_by_zero():
+    hit = hit_positions(np.array([[[0.3, 0.3]]]), np.array([[[0.5, 0.5]]]), np.array([[0.5, 0.5]]), 0.1)
+    assert np.isfinite(hit).all() and np.allclose(hit, [[[0.5, 0.5]]])
+
+
+@pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="torch is not installed")
+def test_hit_positions_torch_matches_numpy():
+    import torch
+
+    rng = np.random.default_rng(1)
+    a, p, g = rng.uniform(-1, 1, (2, 12, 2)), rng.uniform(-1, 1, (2, 4, 2)), rng.uniform(-1, 1, (2, 2))
+    got = hit_positions(torch.from_numpy(a), torch.from_numpy(p), torch.from_numpy(g), 0.105)
+    assert np.allclose(got.numpy(), hit_positions(a, p, g, 0.105), atol=1e-12)
