@@ -621,6 +621,41 @@ convergence. This is the single biggest threat to Section 3.14's headline.
 d9e8cf5 (switched to Akhil's in-env agent shaping) between the two, so §3.13's 1.0 packages and
 this grid's 0.542 are different reward functions, not seed variance alone.
 
+**Caveat 4 -- the soft-vs-hard split is POST HOC, and I oversold it above.** I formed the
+soft/hard grouping after looking at the results, and only the *pooled* contrast reaches
+significance. Decomposed:
+
+| contrast | diff | 95% CI | |
+|---|---|---|---|
+| soft - {oracle, poscluster} pooled | +0.157 | [+0.013, +0.301] | significant, 5/5 |
+| soft - oracle alone | +0.232 | [-0.043, +0.506] | **not** significant |
+| soft - poscluster alone | +0.082 | [-0.121, +0.284] | **not** significant, 3/5 |
+
+Pooling two providers halves the variance, which is what manufactures the significance. Neither
+hard provider is individually distinguishable from the soft ones. So the correct status is:
+
+* **Confirmatory** (pre-registered, EXPERIMENT_PLAN.md Section 8): Full vs Detached is null,
+  +0.005 [-0.398, +0.408]. *That* is the project's main result and it stands.
+* **Exploratory**: softness predicts score. One nominally significant post-hoc contrast, no
+  multiplicity correction, grouping chosen after seeing the data. It is a hypothesis, not a
+  finding, and the report must label it that way.
+
+**Pre-registering the test that would make it confirmatory.** The softness hypothesis makes a
+falsifiable out-of-sample prediction, and `uniform_s` (maximal spreading, `S = 1/(K+1)`, zero
+noise) is the instrument. **Written down before the runs exist:**
+
+* If softness drives performance, `uniform_s` is the softest provider possible and should land
+  with `full`/`detached`/`random_s` at roughly **0.5-0.6 packages**, clearly above `oracle`
+  (0.335).
+* If instead `random_s` won on noise-as-regularisation, `uniform_s` has no noise and should fall
+  toward QMIX, roughly **0.2-0.3**.
+* If it lands near `oracle` or below, the softness story is dead and the honest conclusion is that
+  the mixer's K-slot form helps (random_s - qmix = +0.378, the one robust positive) while nothing
+  about membership content matters at all.
+
+These three intervals are disjoint and the prediction is recorded before the data, so whatever
+`uniform_s` returns is a real test rather than another story fitted after the fact.
+
 **N=12 does not learn.** QMIX, 2,009,600 steps, curriculum radius 0.6 for the first half: deliveries
 by fifth 0.031, 0.047, 0.125, 0.078, 0.109, ending at 0.050 = **1.7% of the 2.88 ceiling**, best
 single eval 0.5. Flat, not slow -- there is no trend to extrapolate, so more steps is not a claim
