@@ -528,3 +528,31 @@ def test_td_lambda_propagates_a_late_reward_further_than_one_step():
     lam = lambda_returns(r, q_next, mask, gamma=0.99, td_lambda=0.8)
     assert float(one_step[0, 0]) == pytest.approx(0.0)       # nothing reaches step 0
     assert float(lam[0, 0]) > 0.05                            # TD(lambda) does
+
+
+@needs_torch
+def test_curriculum_touches_the_training_env_only(tmp_path):
+    """Eval must always see the full arena, or returns are not comparable."""
+    from dc.envs.stub import StubTransportEnv
+    from dc.train.loop import Trainer
+
+    class Recording(StubTransportEnv):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            self.radii = []
+
+        def set_package_spawn_radius(self, r):
+            self.radii.append(r)
+
+    cfg = _tiny_cfg(tmp_path)
+    cfg["train"] = {**cfg["train"], "curriculum_radius": 0.6, "curriculum_until_frac": 0.5}
+    spec = spec_from_config(cfg)
+    train_env, eval_env = Recording(spec, num_envs=2, seed=0), Recording(spec, num_envs=2, seed=1)
+
+    trainer = Trainer(cfg, spec, train_env, eval_env=eval_env, run_root=str(tmp_path))
+    trainer.run()
+
+    assert train_env.radii, "the curriculum never reached the training env"
+    assert train_env.radii[0] == 0.6, "should start inside the ring"
+    assert train_env.radii[-1] is None, "should open out to the full arena later"
+    assert eval_env.radii == [], "the evaluation env must never be given a curriculum"

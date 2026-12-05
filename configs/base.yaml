@@ -35,6 +35,12 @@ train:
   # in a single update. EXPERIMENT_PLAN.md Section 2 asks for this as part of
   # tuning QMIX properly. 0.0 = plain one-step TD, 1.0 = Monte Carlo.
   td_lambda: 0.6
+  # Curriculum (Akhil's set_package_spawn_radius): packages spawn within this
+  # radius of the goal for the first curriculum_until_frac of training, then the
+  # full arena. null = off. Applied to the TRAINING env only; eval always uses
+  # the full arena or returns are not comparable. Use >= 0.6 at N=12.
+  curriculum_radius: null
+  curriculum_until_frac: 0.5
   lr: 0.0005
   grad_clip: 10.0
   target_tau: 0.005          # soft Polyak, identical for every method

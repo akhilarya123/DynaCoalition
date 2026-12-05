@@ -59,6 +59,7 @@ class Trainer:
         self.loss_cfg = cfg.get("losses") or {}
         self._grad_gnn_td: float | None = None
         self._learn_steps = 0
+        self._curriculum_now: float | None = -1.0  # forces the first apply
 
         self.agent = RNNAgent(spec, **(cfg.get("agent", {}).get("args") or {})).to(self.device)
 
@@ -245,6 +246,23 @@ class Trainer:
         total = sum(float(g.pow(2).sum()) for g in grads if g is not None)
         self._grad_gnn_td = total**0.5
 
+    def _apply_curriculum(self) -> None:
+        """Shrink the package spawn ring early in training, then turn it off.
+
+        Akhil's `set_package_spawn_radius` is runtime-only by design so the
+        evaluation env cannot inherit it from a yaml: eval must always use the
+        full arena or its returns are not comparable across methods. So this
+        touches ``self.env`` and never ``self.eval_env``.
+        """
+        radius = self.train_cfg.get("curriculum_radius")
+        if radius is None or not hasattr(self.env, "set_package_spawn_radius"):
+            return
+        until = float(self.train_cfg.get("curriculum_until_frac", 0.5))
+        want = float(radius) if self._progress() < until else None
+        if want != self._curriculum_now:
+            self.env.set_package_spawn_radius(want)
+            self._curriculum_now = want
+
     def updates_for(self, env_steps_collected: int) -> int:
         """How many gradient steps to take after collecting ``env_steps_collected``.
 
@@ -408,6 +426,7 @@ class Trainer:
 
         while self.env_step < total:
             with self.clock:  # collection and learning are billed; evaluation is not
+                self._apply_curriculum()
                 epsilon = self._schedule("epsilon", 0.05)
                 batch, _ = self.rollout(self.env, epsilon)
                 self.buffer.add_batch(batch)
