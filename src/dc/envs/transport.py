@@ -124,6 +124,44 @@ def _make_scenario_class():
             if self.n_packages < self.obs_k:
                 raise ContractError(f"need n_packages >= obs_k_packages ({self.obs_k})")
 
+            # package_mass is a scalar (every package identical) OR a per-package
+            # sequence. Heterogeneous masses make the crew size a package needs
+            # differ -- motion needs k * agent_u_multiplier > package_friction * mass
+            # -- so WHICH agents group with WHICH package starts to matter, not just
+            # how many groups there are. With identical packages any balanced split
+            # is as good as any other by symmetry, which is a problem for any method
+            # whose job is to learn the grouping.
+            if isinstance(self.package_mass, (list, tuple)):
+                if len(self.package_mass) != self.n_packages:
+                    raise ContractError(
+                        f"package_mass has {len(self.package_mass)} entries, "
+                        f"need one per package (n_packages={self.n_packages})"
+                    )
+                self.package_masses = [float(m) for m in self.package_mass]
+            else:
+                self.package_masses = [float(self.package_mass)] * self.n_packages
+            if any(m <= 0 for m in self.package_masses):
+                raise ContractError(f"package masses must be positive, got {self.package_masses}")
+
+            # agent_u_multiplier is a scalar (every agent identical) OR a per-agent
+            # sequence. This is the symmetry that matters most: with identical agents,
+            # agent i and agent j are interchangeable, so the grouping {1,2}|{3,4} is
+            # isomorphic to {1,3}|{2,4} and only the group SIZES carry information.
+            # Heterogeneous strengths make "put the two strong agents on the heavy
+            # package" a specific assignment that no constant matrix can express and
+            # that position alone does not determine.
+            if isinstance(self.agent_u_multiplier, (list, tuple)):
+                if len(self.agent_u_multiplier) != self.n_agents:
+                    raise ContractError(
+                        f"agent_u_multiplier has {len(self.agent_u_multiplier)} entries, "
+                        f"need one per agent (n_agents={self.n_agents})"
+                    )
+                self.agent_strengths = [float(u) for u in self.agent_u_multiplier]
+            else:
+                self.agent_strengths = [float(self.agent_u_multiplier)] * self.n_agents
+            if any(u <= 0 for u in self.agent_strengths):
+                raise ContractError(f"agent strengths must be positive, got {self.agent_strengths}")
+
             # The env's own random stream: layouts and respawns depend only on this
             # seed, never on how much of torch's global RNG the networks have used.
             self._rng = torch.Generator(device=device)
@@ -147,7 +185,7 @@ def _make_scenario_class():
                     Agent(
                         name=f"agent_{i}",
                         shape=Sphere(self.agent_radius),
-                        u_multiplier=self.agent_u_multiplier,
+                        u_multiplier=self.agent_strengths[i],
                     )
                 )
             self.goal = Landmark(
@@ -163,7 +201,7 @@ def _make_scenario_class():
                     name=f"package_{k}",
                     collide=True,
                     movable=True,
-                    mass=self.package_mass,
+                    mass=self.package_masses[k],
                     linear_friction=self.package_friction,
                     shape=Box(length=self.package_length, width=self.package_width),
                     color=Color.RED,
