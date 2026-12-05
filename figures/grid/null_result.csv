@@ -1,2 +1,2 @@
 n_agents,mean_diff,ci_low,ci_high,qmix_delivered,full_delivered,saturation_runs,reading
-6,2.9872071838378913,-20.923141174316413,33.50768798828125,0.225,0.5425000000000001,0,"Environment problem: QMIX does not learn. Tune physics, shaping or curriculum."
+6,32.04095092773437,11.679289855957023,56.38968292236327,0.225,0.65,0,UNEQUAL BUDGETS (32% spread in final env_step): this row compares arms with different amounts of training. Re-run the arms to a common step count before reading the CI.

@@ -431,11 +431,32 @@ def diagnostics_summary(
     return pd.DataFrame(rows, columns=cols)
 
 
+def budget_skew(df: pd.DataFrame, algos: "list[str]", n_agents: int, tol: float = 0.05) -> float:
+    """Largest relative gap in final ``env_step`` across ``algos`` at one team size.
+
+    A paired contrast between arms trained for different budgets measures the
+    BUDGET, not the method. This happened for real: resuming only ``full`` and
+    ``poscluster`` to 3M made ``full - qmix`` look significant purely because
+    ``full`` had 50% more training (decisions/abhishek.md Section 3.16).
+    """
+    last = []
+    for a in algos:
+        g = df[(df["algo"] == a) & (df["n_agents"] == n_agents)]
+        if len(g):
+            last.append(float(g.groupby(_RUN_KEY)["env_step"].max().mean()))
+    if len(last) < 2:
+        return 0.0
+    return (max(last) - min(last)) / max(last)
+
+
 def null_result_table(
     df: pd.DataFrame,
     *,
     last_k: int = 5,
     min_delivered: float = 0.5,
+    ceiling: "float | None" = None,
+    min_delivered_frac: float = 0.25,
+    budget_tol: float = 0.05,
     reps: int = 10_000,
     seed: int = 0,
 ) -> pd.DataFrame:
@@ -446,6 +467,15 @@ def null_result_table(
     Detached's groupings ~ 1)", which needs the dumped evaluation records, so that
     case is reported as "diagnostics healthy, check grouping similarity".
     ``min_delivered`` is the "QMIX learns" threshold on packages delivered per episode.
+    It is an ABSOLUTE package count and therefore only valid at the team size it was
+    tuned for (0.5 suits N=12/M=4, whose scripted ceiling is 2.88). At N=6 the ceiling
+    is 0.75, so a QMIX scoring 0.225 -- 30% of what a competent scripted policy
+    manages, and significantly above VDN -- was being reported as "does not learn".
+    Pass ``ceiling`` to use the scale-free test instead: the threshold becomes
+    ``min_delivered_frac * ceiling``.
+
+    Contrasts are also refused when the arms trained for materially different budgets
+    (see ``budget_skew``), because such a comparison measures compute, not method.
     """
     cols = ["n_agents", "mean_diff", "ci_low", "ci_high", "qmix_delivered", "full_delivered",
             "saturation_runs", "reading"]
@@ -463,7 +493,13 @@ def null_result_table(
         d = diag[diag["n_agents"] == n]
         sat = int(d["saturation_suspected"].sum()) if len(d) else 0
         sat_frac = sat / len(d) if len(d) else 0.0
-        if np.isnan(qmix_d) or qmix_d < min_delivered:
+        thresh = min_delivered_frac * ceiling if ceiling is not None else min_delivered
+        skew = budget_skew(df, ["full", "detached", "qmix"], n, budget_tol)
+        if skew > budget_tol:
+            reading = (f"UNEQUAL BUDGETS ({skew:.0%} spread in final env_step): this row compares "
+                       "arms with different amounts of training. Re-run the arms to a common "
+                       "step count before reading the CI.")
+        elif np.isnan(qmix_d) or qmix_d < thresh:
             reading = "Environment problem: QMIX does not learn. Tune physics, shaping or curriculum."
         elif full_d < min_delivered:
             reading = "QMIX learns but Full does not: suspect a method/implementation bug. Run the unit tests and check gradients."

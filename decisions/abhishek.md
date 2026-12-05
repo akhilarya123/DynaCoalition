@@ -817,7 +817,7 @@ falsified itself.
 
 ## 4. What I changed in your files
 
-Five edits, all minimal. Flagging each so nothing is a surprise:
+Six edits, all minimal. Flagging each so nothing is a surprise:
 
 | File | Change | Why |
 |---|---|---|
@@ -825,6 +825,38 @@ Five edits, all minimal. Flagging each so nothing is a surprise:
 | `src/dc/mixers/vast.py` | `forward` gains `gt=None, mask=None` (ignored); docstring updated | CoalitionMix forwards both to its provider, so every mixer takes the same call |
 | `tests/test_providers.py` | `_inputs` passes `gt=batch["gt_coalitions"][:, :-1]` | gt is T+1 now, so it has to be aligned with `p` |
 | `tests/test_providers.py` | two `NearestPackageProvider(offset_sign=-1)` → default | `fake.py` now stores `package - agent` (question 11). `test_nearest_honours_the_offset_sign_convention` builds its own `x` and was left alone |
+
+**Sixth edit, `src/dc/analysis/aggregate.py::null_result_table`** -- this one changes a
+*conclusion* your code prints, so it needs your eyes.
+
+`figures/grid/null_result.md` was reporting, for our finished N=6 study:
+
+> `mean_diff 32, ci [11.7, 56.4]` -- "Environment problem: QMIX does not learn. Tune physics,
+> shaping or curriculum."
+
+Both halves were wrong, for two independent reasons:
+
+1. **`min_delivered = 0.5` is an absolute package count tuned for N=12/M=4** (scripted ceiling
+   2.88). At N=6 the ceiling is 0.75, so our QMIX at 0.225 is **30% of what a competent scripted
+   policy manages** and beats VDN significantly (+0.215, 5/5 seeds). It learns. The threshold
+   called it dead purely because 0.225 < 0.5.
+2. **The CI compared arms with different training budgets.** We resumed `full` and `poscluster`
+   to 3M while `qmix` and `detached` stayed at 2M, so that "significant" `[11.7, 56.4]` is 50%
+   more compute, not a method effect (Section 3.16).
+
+Changes, both backward compatible:
+
+* new `ceiling=` / `min_delivered_frac=` (default 0.25) for a scale-free "does QMIX learn?" test;
+  the old absolute `min_delivered` still applies when `ceiling` is None, so existing callers are
+  unaffected.
+* new `budget_skew()` helper, and the table now **refuses to read any row whose arms differ by
+  more than 5% in final `env_step`**, printing `UNEQUAL BUDGETS (32% spread...)` instead of a
+  confident reading. `scripts/ladder_report.py` has the same guard.
+
+Three regression tests added to `tests/test_analysis.py` (40 pass). **Worth deciding together:
+should `make_figures.py` take a `--ceiling` so the scale-free test is the default?** I did not
+wire it, because picking the ceiling per team size is a judgement call that belongs with you --
+ours came from `scripts/heuristic_ceiling.py` (0.75 at N=6, 2.88 at N=12).
 
 **Not touched, left for you:** `tests/test_analysis.py::test_load_metrics_round_trips_a_root_of_runs`
 is flaky and fails on my machine. `next(tmp_path.glob("*/metrics.csv"))` takes filesystem order,
