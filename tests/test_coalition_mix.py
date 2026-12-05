@@ -434,3 +434,50 @@ def test_the_background_collapse_is_not_a_free_optimum():
     assert float(structure_losses(hidden, W, mask, cap=4.0, betas=betas)["total"]) > float(
         structure_losses(grouped, W, mask, cap=4.0, betas=betas)["total"]
     )
+
+
+def test_the_diagnostic_survives_a_parameter_free_control(tmp_path):
+    """Controls are plain objects, not nn.Modules: grad_gnn_td must not crash."""
+    import torch
+
+    from dc.envs.stub import StubTransportEnv
+    from dc.membership.oracle import OracleProvider
+    from dc.mixers.coalition_mix import CoalitionMix
+    from dc.train.loop import Trainer
+    from dc.train.config import load_config, spec_from_config
+
+    cfg = load_config("configs/base.yaml", "configs/algo/oracle.yaml")
+    cfg["env"] = {**cfg["env"], "n_agents": 6, "n_packages": 2, "obs_dim": 14,
+                  "state_dim": 16, "x_dim": 7, "episode_limit": 6}
+    cfg["train"] = {**cfg["train"], "total_env_steps": 120, "batch_episodes": 2,
+                    "buffer_episodes": 8, "diagnostics_every": 1}
+    cfg["agent"] = {"args": {"hidden_dim": 16}}
+    spec = spec_from_config(cfg)
+
+    trainer = Trainer(cfg, spec, StubTransportEnv(spec, num_envs=2, seed=0), run_root=str(tmp_path))
+    assert isinstance(trainer.mixer, CoalitionMix)
+    assert isinstance(trainer.mixer.membership, OracleProvider)
+    batch, _ = trainer.rollout(trainer.env, epsilon=1.0)
+    trainer.buffer.add_batch(batch)
+    stats = trainer.learn(trainer.buffer.sample(2))      # must not raise
+    assert "td_loss" in stats and "grad_gnn_td" not in stats
+
+
+def test_the_mixer_follows_the_agent_hidden_width(tmp_path):
+    """Changing agent.hidden_dim must not break the mixer's w-head."""
+    from dc.envs.stub import StubTransportEnv
+    from dc.train.config import load_config, spec_from_config
+    from dc.train.loop import Trainer
+
+    cfg = load_config("configs/base.yaml", "configs/algo/full.yaml")
+    cfg["env"] = {**cfg["env"], "n_agents": 6, "n_packages": 2, "obs_dim": 14,
+                  "state_dim": 16, "x_dim": 7, "episode_limit": 6}
+    cfg["train"] = {**cfg["train"], "total_env_steps": 120, "batch_episodes": 2,
+                    "buffer_episodes": 8}
+    cfg["agent"] = {"args": {"hidden_dim": 24}}           # deliberately not the default 64
+    spec = spec_from_config(cfg)
+
+    trainer = Trainer(cfg, spec, StubTransportEnv(spec, num_envs=2, seed=0), run_root=str(tmp_path))
+    batch, _ = trainer.rollout(trainer.env, epsilon=1.0)
+    trainer.buffer.add_batch(batch)
+    trainer.learn(trainer.buffer.sample(2))               # must not raise

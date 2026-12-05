@@ -49,6 +49,8 @@ def main() -> None:
              "77 steps/s per run at 4x oversubscription vs 606 steps/s unoversubscribed.",
     )
     p.add_argument("--log-dir", default="/tmp/claude-1000/s/784656142207/scratchpad/grid")
+    p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                   help="passed through to train.py; repeatable")
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args()
 
@@ -83,6 +85,8 @@ def main() -> None:
             "--eval-every", str(args.eval_every),
             "--run-root", args.run_root,
         ]
+        for override in args.set:
+            cmd += ["--set", override]
         jobs.append((f"{algo}_s{seed}", cmd))
 
     print(f"\n{len(jobs)} runs to do, {args.concurrency} at a time "

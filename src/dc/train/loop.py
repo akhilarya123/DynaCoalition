@@ -25,7 +25,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 
-from dc.contracts import OBS_KEYS, ContractError, EnvSpec, EvalRecord
+from dc.contracts import OBS_KEYS, ContractError, EnvSpec, EvalRecord, resolve
 from dc.eval.evaluator import write_record
 from dc.losses.structure import structure_losses
 from dc.train.config import build_component
@@ -66,7 +66,22 @@ class Trainer:
         # A membership provider, when the config names one, is injected into the
         # mixer. Controls are parameter-free; the learned graph net is not.
         provider = build_component(cfg.get("membership"))
-        extra = {"membership": provider} if provider is not None else {}
+        extra: dict[str, Any] = {"membership": provider} if provider is not None else {}
+
+        # The mixer's w-head and graph net consume agent hidden states, so their
+        # width must match the agent's. Wire it rather than trusting two defaults
+        # to stay equal: a mismatch surfaces as a shape error inside the mixer.
+        mixer_entry = cfg.get("mixer") or {}
+        if mixer_entry.get("target"):
+            from inspect import signature
+
+            target = resolve(mixer_entry["target"])
+            try:
+                accepts = signature(target).parameters
+            except (TypeError, ValueError):  # pragma: no cover - builtins etc.
+                accepts = {}
+            if "agent_hidden_dim" in accepts and "agent_hidden_dim" not in (mixer_entry.get("args") or {}):
+                extra["agent_hidden_dim"] = self.agent.hidden_dim
         self.mixer = build_component(cfg.get("mixer"), spec, **extra)
         if self.mixer is None:
             raise ContractError("config has no 'mixer' entry")
@@ -239,7 +254,12 @@ class Trainer:
             return
         if self._learn_steps % every:
             return
-        params = [p for p in membership.parameters() if p.requires_grad]
+        # Every control is a plain object with no parameters at all, not an
+        # nn.Module, so ask before assuming (akhil.md 6.1).
+        get_params = getattr(membership, "parameters", None)
+        if get_params is None:
+            return
+        params = [p for p in get_params() if p.requires_grad]
         if not params:
             return
         grads = torch.autograd.grad(td_loss, params, retain_graph=True, allow_unused=True)
