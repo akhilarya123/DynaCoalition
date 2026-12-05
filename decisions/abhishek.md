@@ -448,8 +448,12 @@ for two million steps. The only difference is rewarding agents for reaching the 
 package, which is precisely the gradient the exploration problem was missing -- and because it is a
 state potential, the optimal policy provably has not moved.
 
-`dc.envs.shaping` implements it as a **wrapper**, so `transport.py` is untouched and either of us
-can drop it. One methodological consequence: the shaped env has a different reward, so **`return`
+`dc.envs.shaping` implemented it as a wrapper so `transport.py` stayed untouched. **Akhil has since
+implemented the same potential inside the environment** (`agent_shaping_factor`), which is the
+better home: re-baselined at respawn alongside the package term, and with `shaping_gamma`
+available. New configs name his; the wrapper is deprecated but kept, because the finished N=6 grid
+records it in its `config.yaml` and deleting it would make those runs non-reproducible.
+`tests/test_shaping.py` pins that the two produce identical rewards (worst case 9.5e-07). One methodological consequence: the shaped env has a different reward, so **`return`
 is not comparable across shaped and unshaped runs**. Packages delivered and ARI are. Every method
 in the grid must use the same env config or the return axis in the figures is meaningless.
 

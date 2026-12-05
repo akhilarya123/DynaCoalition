@@ -1,4 +1,18 @@
-"""Potential-based shaping that rewards *positioning*, not just progress.
+"""DEPRECATED: use ``TransportEnv(agent_shaping_factor=w2)`` instead.
+
+Akhil implemented this same potential inside the environment, where it belongs:
+it is re-baselined at respawn alongside the package term and it supports
+``shaping_gamma`` for exact policy invariance, which this wrapper does not.
+``tests/test_shaping.py`` pins that his version and this one produce identical
+rewards, and new configs should name his.
+
+This module stays because the finished N=6 grid runs record
+``target: dc.envs.shaping:make_shaped_transport`` in their ``config.yaml``, and
+deleting it would make those results non-reproducible.
+
+----
+
+Potential-based shaping that rewards *positioning*, not just progress.
 
 The problem this addresses (decisions/abhishek.md Sections 3.8-3.10): competent
 play scores hugely, standing still scores zero, and approaching a package

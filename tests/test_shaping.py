@@ -104,3 +104,41 @@ def test_the_wrapper_is_transparent_to_the_trainer():
     assert env.num_envs == 1 and env.spec is SPEC
     data = env.reset()
     assert "state" in data
+
+
+# -- equivalence with the in-env implementation that replaces this one -------
+
+
+@pytest.mark.skipif(importlib.util.find_spec("vmas") is None, reason="vmas not installed")
+def test_in_env_agent_shaping_matches_this_wrapper():
+    """Akhil's TransportEnv(agent_shaping_factor=w) == this wrapper at w_position=w.
+
+    This is what lets us switch new configs to the in-env version while the
+    finished N=6 grid, which ran through the wrapper, stays comparable.
+    """
+    import torch
+
+    from dc.envs.shaping import PotentialShaping
+    from dc.envs.transport import TransportEnv
+    from dc.train.config import load_config, spec_from_config
+
+    cfg = load_config("configs/base.yaml", "configs/env/transport_fast.yaml")
+    spec = spec_from_config(cfg)
+    phys = {k: v for k, v in cfg["env"]["physics"].items() if k != "agent_shaping_factor"}
+
+    in_env = TransportEnv(spec, num_envs=4, device="cpu", seed=0,
+                          **{**phys, "agent_shaping_factor": 1.0})
+    wrapped = PotentialShaping(
+        TransportEnv(spec, num_envs=4, device="cpu", seed=0, **phys), w_position=1.0
+    )
+    in_env.reset()
+    wrapped.reset()
+
+    torch.manual_seed(0)
+    worst = 0.0
+    for _ in range(30):
+        a = torch.randint(0, spec.n_actions, (4, spec.n_agents))
+        _, r_env, _, _ = in_env.step(a)
+        _, r_wrap, _, _ = wrapped.step(a)
+        worst = max(worst, float((r_env - r_wrap).abs().max()))
+    assert worst < 1e-4, f"implementations diverged by {worst:.2e}"

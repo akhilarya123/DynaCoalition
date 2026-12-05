@@ -10,7 +10,7 @@
 # here are not results; they are for picking what to run properly.
 
 env:
-  target: dc.envs.shaping:make_shaped_transport
+  target: dc.envs.transport:TransportEnv
   n_agents: 6
   n_packages: 2          # M = N/3
   obs_dim: 16            # 4 + 6k, k = obs_k_packages
@@ -19,9 +19,10 @@ env:
   n_actions: 5
   episode_limit: 100
   physics:
-    # consumed by the shaping wrapper, not by the env itself:
-    w_position: 1.0    # weight on -dist(agent, point behind its nearest package)
-    w_package: 0.0     # the env already shapes on package-to-goal distance
+    # Akhil's in-env agent potential (verified identical to the deprecated
+    # dc.envs.shaping wrapper at w_position = 1.0, which is what the finished
+    # N=6 grid ran through: tests/test_shaping.py pins the equivalence).
+    agent_shaping_factor: 1.0
     obs_k_packages: 2
     agent_u_multiplier: 2.0
     package_mass: 3.0
