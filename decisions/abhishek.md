@@ -666,6 +666,97 @@ QMIX does not learn" because the threshold is hardcoded at 0.5 packages for N=12
 at 0.225 against a 0.75 reference is learning and beats VDN significantly. The threshold needs to
 scale with the ceiling. Not yet fixed; it is committed and would mislead a reader.
 
+### 3.15 Why the task did not reward coalitions, and an environment that does
+
+> **The code behind 3.15 and 3.18 is NOT on `main`.** It lives on a local branch, `env-coalition`
+> (3 commits, never pushed), on purpose: changing the task mid-project is a decision to take
+> together, not to discover in a diff. These two sections are on `main` anyway, so the record has
+> no holes and 3.19's citation resolves. The branch holds exactly this and nothing else:
+>
+> | path | what it is | status |
+> |---|---|---|
+> | `configs/env/transport_coalition.yaml` | the N=6 / M=4 coalition-critical task | new file |
+> | `scripts/coalition_gate.py` | scripted partition / swarm / dribble ceilings | new file |
+> | `experiments/coalition_env/{full,detached}_n6_s0/` | the n=1 runs reported in 3.18 | new output |
+>
+> **No existing file is modified.** `src/dc/envs/transport.py` is byte-identical to `main` -- the
+> `package_max_speed` experiment described below was reverted. Nothing on `main` reads the new
+> config, so merging it could not change any existing number.
+>
+> To read it without checking out: `git show env-coalition:configs/env/transport_coalition.yaml`.
+> Whether it gets merged is the open question -- say so in your next reply either way, because an
+> argument against it is just as useful as agreement.
+
+Section 3.14 found that *which* coalition forms does not matter: random noise (0.603) beat ground
+truth (0.335). That section blamed "the task is too small". That was wrong, or at least shallow.
+The real reason is physics, and it is measurable.
+
+**The stock task actively rewards NOT forming coalitions.** Friction is a fixed *subtraction*
+(`force = package_friction * package_mass = 0.93 * 3.0 = 2.79`), and each agent contributes
+`agent_u_multiplier = 2.0`. So near the pushing threshold every marginal agent is superlinearly
+valuable:
+
+| agents on one package | force | net | acceleration |
+|---|---|---|---|
+| 1 | 2.0 | -- | cannot move it |
+| 2 | 4.0 | 1.21 | 0.40 |
+| 3 | 6.0 | 3.21 | 1.07 |
+| 6 | 12.0 | 9.21 | **3.07** |
+
+Six agents accelerate a package **7.6x** faster than two. "Swarm one package, deliver it, swarm the
+next" therefore beats splitting into crews. **The method did not fail to find coalitions; it
+correctly found that coalitions are the wrong strategy here.**
+
+**The gate.** `scripts/coalition_gate.py` tests this with scripted policies only -- no learning,
+minutes not hours. All three share the same dribble primitive and differ *only* in which package
+each agent is sent to: `partition` (balanced crews, one package each, in parallel), `swarm`
+(everyone on the package nearest the goal, serially), `dribble` (each agent to its own nearest
+package -- what uncoordinated play looks like).
+
+**Two things hid the question in `transport_fast_shaped`, and neither was the physics:**
+
+1. **100-step episodes are shorter than one delivery cycle.** At 100 steps nobody completes more
+   than one delivery, so working two packages in parallel has no room to pay. At 400 steps the
+   ordering flips: partition 3.22, swarm 2.62.
+2. **At M=2, greedy already gets the right answer.** "Walk to your nearest package" splits 6 agents
+   3/3 by accident. partition 3.22 vs dribble 3.19 -- **a 1% edge for coordinating.** There was
+   nothing for coalition formation to add.
+
+**A dead end worth recording.** I expected to need a cap on package speed (`max_speed`, which VMAS
+`Landmark` supports and we never passed) so that extra pushers stop helping once a crew reaches
+`v_max`. I implemented it and swept it. **It does nothing** at any setting that matters -- packages
+move at ~0.08 and the useful caps sit far above that; at 400 steps `none`, 0.12, 0.10 and 0.08 give
+*identical* results. The code was reverted, so `src/dc/envs/transport.py` is **byte-identical to
+main** and Akhil's file is untouched. The fix was episode length and package count, not physics.
+
+**The configuration that works: `configs/env/transport_coalition.yaml`.** N=6, M=4, 200-step
+episodes, stock mass. Two agents are needed to move a package, so 6 agents form at most **3 crews
+against 4 packages** -- the team must agree to *leave one package alone*. Spreading evenly puts 1-2
+agents on each and a lone agent cannot move a package at all. `k_slots: 5` keeps the contracts.py
+rule K > M (the N/2 default of 3 would violate it); no code change, only existing kwargs.
+
+Scripted ceilings, 96-128 episodes:
+
+| M | partition | swarm | dribble (greedy) | edge for coordinating |
+|---|---|---|---|---|
+| 2 (stock) | 3.22 | 2.62 | 3.19 | **+1%** |
+| 3 | 1.82 | 1.67 | 1.81 | +1% |
+| **4** | **2.23** | 1.72 | 1.76 | **+27%** |
+| 5 | 2.47 | 1.80 | 1.82 | +36% |
+
+M=2 and M=3 are flat; the edge appears only once packages outnumber feasible crews. **M=4 raises
+the signal our method is supposed to exploit from 1% to 27%**, and greedy play becomes the *worst*
+policy rather than the best. M=5 is stronger still (+36%) but needs K=6 = N, which makes slots as
+numerous as agents; M=4/K=5 is the better trade. 200-step episodes beat 400 on both signal and
+cost.
+
+**Status: not yet validated under learning.** A scripted ceiling is not a learning result. The open
+risk is the N=12 failure mode -- a harder task that simply does not take off (3.14). M=4 with
+200-step episodes is a harder problem than `transport_fast_shaped`, so a viability probe was
+run; 3.18 reports what it found. **Nothing here is merged**: this lives on the local `env-coalition` branch pending a
+decision, because changing the task mid-project is the kind of thing to agree on rather than
+discover in a diff.
+
 ### 3.16 Extending to 3M: the 2M ladder was substantially measuring learning SPEED
 
 Section 3.14 caveat 2 warned that nothing had converged at 2M. It had not. `full` and `poscluster`
@@ -768,6 +859,66 @@ experiment confirms they do not have to.
 at 2M with `uniform_s` included, but 3.16 showed `poscluster` (hard) closes most of that gap by
 3M. So "soft beats hard" is probably also a learning-speed effect and must not be reported as an
 asymptotic one without extending `oracle` and the soft providers to a matched 3M.
+
+### 3.18 The coalition-critical environment does not rescue the hypothesis either
+
+Section 3.15 built `transport_coalition.yaml` precisely because the stock task rewards swarming
+over splitting. The scripted gate confirmed it worked: coordinating is worth **+27%** there
+(partition 2.23 vs greedy 1.76) where it was worth **+1%** on `transport_fast_shaped`. If the TD
+gradient into `S` were ever going to pay, this is the task where it should.
+
+`full` and `detached`, same seed, same budget, 1.5M steps:
+
+| | last-5 | best | mean_max_membership |
+|---|---|---|---|
+| full | **2.188** | 2.438 | 0.200 -> 0.408 |
+| detached | **2.125** | 2.250 | 0.200 -> **0.677** |
+
+Matched trajectories, last-5 mean at each checkpoint:
+
+| steps | full | detached |
+|---|---|---|
+| 500k | 0.050 | 0.025 |
+| 750k | 0.087 | 0.125 |
+| 1.00M | 0.188 | 0.487 |
+| 1.25M | 0.950 | 0.988 |
+| 1.50M | 2.050 | 2.013 |
+
+**They are the same curve.** Both reach the scripted *coordinated* ceiling (2.23) from a start of
+0.2 memberships, and neither leads at any checkpoint by more than noise.
+
+**This is the strongest form of the negative result the project has.** It is one thing to find no
+effect in the task you were given. It is another to diagnose *why* the task could not show the
+effect (3.15: friction makes swarming superlinearly better than splitting), build a task that
+provably can (the gate: +1% -> +27%), confirm the method learns there (2.19, matching the scripted
+coordinated policy), and *still* find the ablation makes no difference. The hypothesis has now
+failed on a task chosen to favour it.
+
+**A detail that closes off the obvious rescue.** `detached` sharpens its memberships *more* than
+`full` (0.677 vs 0.408) while performing identically. So the gradient into `S` does change the
+memberships -- 3.14 already showed that -- and sharper memberships do not help either. Membership
+quality, membership sharpness and membership information content have now each been varied
+independently, and none of them moves performance:
+
+| what was varied | how | effect on packages |
+|---|---|---|
+| information content | oracle / poscluster / learned / constant / noise (3.17) | none |
+| noise vs determinism | random_s vs uniform_s (3.17) | none |
+| sharpness | detached 0.677 vs full 0.408 (here) | none |
+| whether the task rewards grouping | +1% vs +27% coordination edge (3.15, here) | none |
+
+**Caveat: n = 1.** One seed per arm. This is a go/no-go signal, not a result, and it would need
+3-5 seeds to appear in a report as evidence. What it is sufficient for is the decision it was run
+to inform: **a full ladder on this environment is not worth a night of compute**, because the
+contrast it would measure is flat on the one seed we have, in the direction the other 35 runs
+already point.
+
+The environment itself remains worth keeping. It is the cleanest demonstration we have that the
+*architecture* works -- both variants go from nothing to the scripted coordinated ceiling in 1.5M
+steps on a task where greedy play is the worst strategy.
+
+**Where this lives.** On the `env-coalition` branch with 3.15, not on `main`; see
+the box under 3.15 for what the branch contains.
 
 ### 3.19 Soft-vs-hard was a learning-speed artefact: falsified at a matched 3M
 
@@ -984,3 +1135,9 @@ numpy 2.5.5 — a newer stack than you tested on):
   20 unit tests covering monotonicity, the detach ablation, slot permutation invariance, empty
   slots, background gradient, the cut loss recovering planted partitions, and `sg(h)`. Wired the
   structure losses and the `grad_gnn_td` saturation diagnostic into the loop. 237 tests passing.
+- **Sections 3.15 and 3.18 restored to `main`:** both were written on the `env-coalition` branch
+  and so were missing here, which left 3.19 and the summary table in 3.14 citing a 3.18 that no
+  reader could open. Akhil spotted the gap in the numbering. The two sections are now on `main`;
+  the **code stays on the branch** pending a decision, and the box under 3.15 lists exactly what
+  that branch contains and how to read it without checking it out.
+
