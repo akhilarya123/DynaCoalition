@@ -35,7 +35,7 @@ train:
   buffer_episodes: 1000
   batch_episodes: 32
   updates_per_1k_steps: 4.0
-  total_env_steps: 5000000
+  total_env_steps: 3000000
   num_envs: 64
 eval:
   every_env_steps: 50000

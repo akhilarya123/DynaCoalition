@@ -52,6 +52,10 @@ def score(rows, col="packages_delivered"):
     return st.mean(v[-5:]) if v else float("nan")
 
 
+def last_step(runs, a):
+    return max(int(float(runs[a][k][-1]["env_step"])) for k in runs[a])
+
+
 def paired(runs, a, b, col="packages_delivered"):
     ks = sorted(set(runs.get(a, {})) & set(runs.get(b, {})))
     if len(ks) < 2:
@@ -104,15 +108,28 @@ def main():
               f"   " + ", ".join(f"{x:.2f}" for x in v))
 
     print("\npaired contrasts on packages, 95% CI")
+    print("  (a contrast is SKIPPED when its two arms trained for different budgets --")
+    print("   comparing a 3M arm against a 2M one measures the budget, not the method)")
     for a, b in (("full", "detached"), ("random_s", "full"), ("uniform_s", "random_s"),
+                 ("uniform_s", "full"), ("uniform_s", "qmix"),
                  ("full", "poscluster"), ("full", "oracle"), ("full", "qmix"),
                  ("random_s", "qmix"), ("qmix", "vdn")):
-        if a in runs and b in runs:
-            show(f"{a} - {b}", paired(runs, a, b))
+        if a not in runs or b not in runs:
+            continue
+        sa, sb = last_step(runs, a), last_step(runs, b)
+        if abs(sa - sb) > 0.05 * max(sa, sb):
+            print(f"  {a + ' - ' + b:<28} SKIPPED: {a} ran to {sa:,}, {b} to {sb:,}")
+            continue
+        show(f"{a} - {b}", paired(runs, a, b))
 
     soft = [a for a in SOFT if a in runs]
     hard = [a for a in HARD if a in runs]
     if soft and hard:
+        steps = {a: last_step(runs, a) for a in soft + hard}
+        if max(steps.values()) - min(steps.values()) > 0.05 * max(steps.values()):
+            print("\n  soft-vs-hard SKIPPED: unequal budgets " +
+                  ", ".join(f"{a}={v:,}" for a, v in steps.items()))
+            return
         ks = sorted(set.intersection(*[set(runs[a]) for a in soft + hard]))
         if len(ks) >= 2:
             d = [st.mean([score(runs[a][k]) for a in soft])

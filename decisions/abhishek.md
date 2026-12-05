@@ -666,6 +666,50 @@ QMIX does not learn" because the threshold is hardcoded at 0.5 packages for N=12
 at 0.225 against a 0.75 reference is learning and beats VDN significantly. The threshold needs to
 scale with the ceiling. Not yet fixed; it is committed and would mislead a reader.
 
+### 3.16 Extending to 3M: the 2M ladder was substantially measuring learning SPEED
+
+Section 3.14 caveat 2 warned that nothing had converged at 2M. It had not. `full` and `poscluster`
+were resumed from their 2M checkpoints to a uniform 3M, all 5 seeds, same machine.
+
+| | at 2M | at 3M | change |
+|---|---|---|---|
+| full (soft) | 0.512 | **0.650** | +0.138 |
+| poscluster (hard) | 0.460 | **0.627** | +0.167 |
+| full - poscluster | +0.052 | **+0.022** | gap narrowed |
+
+Paired at 3M: **+0.022 [-0.363, +0.408], 2/5 seeds.** Still null, and now narrower than at 2M.
+
+**Two things follow.**
+
+1. **The 2M numbers were not asymptotes.** Both methods gained ~0.15 packages from 50% more
+   training, which is larger than most of the between-method differences the 3.14 table reported.
+   Any ranking read off 2M is a ranking of how fast a method climbs, not where it ends up.
+2. **It damages the softness hypothesis (caveat 4).** `poscluster` is a *hard* provider
+   (`mean_max_membership` = 1.000) and at 3M it reaches 0.627 -- above where every *soft* provider
+   stood at 2M. Given more steps the hard provider caught up. If softness were the mechanism the
+   gap should have persisted or widened; it shrank by more than half.
+
+   This is not yet decisive, because `oracle` (the other hard provider, and the weak one) and the
+   soft providers were NOT extended, so the pooled soft-vs-hard contrast cannot be recomputed at
+   3M. But the one hard-vs-soft pair we *can* compare at equal budget says the difference is
+   mostly speed.
+
+**A trap this nearly walked into, now fixed in the tooling.** The first 3M report printed
+`full - qmix = +0.425 SIGNIFICANT` and `full - oracle = +0.315 SIGNIFICANT`. Both are artefacts:
+only `full` and `poscluster` were extended, so those contrasts compared a 3M arm against a 2M one
+and measured the training budget, not the method. `scripts/ladder_report.py` now refuses any
+contrast whose arms differ by more than 5% in env steps, and refuses the pooled soft-vs-hard
+grouping outright when budgets are unequal. **The published numbers for any future partial
+extension must come from the guarded script**, because the unguarded version produces exactly the
+kind of significant-looking result that is entirely an artefact of who got more compute.
+
+**What still stands, unchanged and at equal budgets:**
+
+* `random_s - qmix` = **+0.378 [+0.222, +0.533]**, 5/5 seeds. The K-slot mixer beats flat QMIX.
+  This is the project's one robust positive.
+* `qmix - vdn` = **+0.215 [+0.045, +0.385]**, 5/5 seeds. Monotone mixing beats a plain sum.
+* `full - detached` at 2M = **+0.018 [-0.384, +0.419]**. The pre-registered question is null.
+
 ## 4. What I changed in your files
 
 Five edits, all minimal. Flagging each so nothing is a surprise:

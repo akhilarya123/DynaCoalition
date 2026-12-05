@@ -1,0 +1,2 @@
+run_id,algo,n_agents,seed,env_step,wall_clock_s,return_mean,return_std,packages_delivered,ari_contact,ari_all,switch_rate,grad_gnn_td,mean_max_membership,k_eff
+uniform_s_n6_s4,uniform_s,6,4,6400,14.509,-5.972259044647217,12.33376407623291,0.0,,,,,0.25,3.0
