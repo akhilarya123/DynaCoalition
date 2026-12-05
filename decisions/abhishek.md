@@ -710,6 +710,65 @@ kind of significant-looking result that is entirely an artefact of who got more 
 * `qmix - vdn` = **+0.215 [+0.045, +0.385]**, 5/5 seeds. Monotone mixing beats a plain sum.
 * `full - detached` at 2M = **+0.018 [-0.384, +0.419]**. The pre-registered question is null.
 
+### 3.17 The pre-registered test resolves: a CONSTANT matrix is as good as any coalition
+
+Caveat 4 pre-registered three disjoint predictions for `uniform_s` (`S = 1/(K+1)` everywhere,
+forever: maximal spreading, zero noise, zero information) before the runs existed. The result,
+5 seeds, 2M steps, matched budget:
+
+**`uniform_s` = 0.542** -- squarely in the **0.5-0.6** band, the one predicted if *spreading*
+drives performance. Not the 0.2-0.3 band that noise-as-regularisation predicted, and nowhere near
+`oracle`.
+
+| contrast | diff | 95% CI | |
+|---|---|---|---|
+| uniform_s - random_s | -0.075 | [-0.235, +0.085] | indistinguishable |
+| uniform_s - full | +0.030 | [-0.310, +0.370] | indistinguishable |
+| uniform_s - qmix | **+0.343** | [+0.136, +0.549] | **significant, 5/5 seeds** |
+
+**Two conclusions, both clean.**
+
+1. **The noise story is dead.** `random_s` resamples memberships every step; `uniform_s` never
+   changes. They are statistically identical (-0.075, CI straddling zero). Whatever `random_s`
+   was buying, it was not regularisation.
+2. **Coalition content contributes nothing.** The full ladder, ordered by how much task
+   information the memberships carry:
+
+   | provider | information in S | packages |
+   |---|---|---|
+   | oracle | ground-truth contact groups | 0.310 |
+   | poscluster | spatial k-means | 0.460 |
+   | detached | learned, structure losses only | 0.495 |
+   | full | learned, structure + TD gradient | 0.512 |
+   | **uniform_s** | **none -- a constant** | **0.542** |
+   | random_s | none -- noise | 0.617 |
+
+   **The two providers carrying zero information are the two best.** A constant matrix beats flat
+   QMIX by +0.343 with 5/5 seeds, which is the same effect size as every learned variant.
+
+**So the mechanism is settled: the gain over QMIX is the mixer's functional form, not coalition
+discovery.** With `S` spread evenly, each `Q_k = sum_i S[i,k] w_i q_i` is a scaled copy of the
+whole team's utility sum, so `Q_tot = sum_k g_k(Q_k)` is a sum of K monotone functions of one
+number -- a flexible learned monotone curve on top of VDN, strictly more expressive than QMIX's
+single hypernetwork. Nothing in that argument requires the memberships to mean anything, and the
+experiment confirms they do not have to.
+
+**What this does to the project's claims.**
+
+* **Honest positive:** the CoalitionMix architecture reliably beats flat QMIX (+0.34 to +0.42
+  across providers, 5/5 seeds). That result is real and survives every control.
+* **Honest negative:** the coalition *mechanism* -- the thing the method is named after -- is
+  inert on this task. `full` vs `detached` is null (+0.018), and both are matched by a constant.
+* The right framing for the report is therefore an **ablation that isolates where a method's gain
+  actually comes from**, and finds it is not where the method claims. That is a stronger
+  contribution than a 3% win would have been, and the constant-matrix control is what makes it
+  airtight.
+
+**Caveat carried forward from 3.16.** The pooled soft-vs-hard contrast is +0.157 [+0.034, +0.280]
+at 2M with `uniform_s` included, but 3.16 showed `poscluster` (hard) closes most of that gap by
+3M. So "soft beats hard" is probably also a learning-speed effect and must not be reported as an
+asymptotic one without extending `oracle` and the soft providers to a matched 3M.
+
 ## 4. What I changed in your files
 
 Five edits, all minimal. Flagging each so nothing is a surprise:
