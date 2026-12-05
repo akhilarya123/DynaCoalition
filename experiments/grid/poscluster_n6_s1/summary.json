@@ -1,0 +1,17 @@
+{
+  "algo": "poscluster",
+  "seed": 1,
+  "n_agents": 6,
+  "env_steps": 2003200,
+  "train_seconds": 3846.805,
+  "td_loss": 8.572376251220703,
+  "grad_norm": 304.8235168457031,
+  "loss_cut": -0.5512397289276123,
+  "loss_cap": 0.0,
+  "loss_sharp": 0.0,
+  "loss_temp": 0.1825547069311142,
+  "loss_bg": 0.0,
+  "loss_total": -0.003686850192025304,
+  "mean_max_membership": 1.0,
+  "k_eff": 3.0
+}

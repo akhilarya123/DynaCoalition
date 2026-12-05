@@ -1,0 +1,9 @@
+{
+  "algo": "vdn",
+  "seed": 3,
+  "n_agents": 6,
+  "env_steps": 2003200,
+  "train_seconds": 2234.56,
+  "td_loss": 0.150337815284729,
+  "grad_norm": 6.808037281036377
+}
