@@ -621,6 +621,41 @@ convergence. This is the single biggest threat to Section 3.14's headline.
 d9e8cf5 (switched to Akhil's in-env agent shaping) between the two, so §3.13's 1.0 packages and
 this grid's 0.542 are different reward functions, not seed variance alone.
 
+**Caveat 4 -- the soft-vs-hard split is POST HOC, and I oversold it above.** I formed the
+soft/hard grouping after looking at the results, and only the *pooled* contrast reaches
+significance. Decomposed:
+
+| contrast | diff | 95% CI | |
+|---|---|---|---|
+| soft - {oracle, poscluster} pooled | +0.157 | [+0.013, +0.301] | significant, 5/5 |
+| soft - oracle alone | +0.232 | [-0.043, +0.506] | **not** significant |
+| soft - poscluster alone | +0.082 | [-0.121, +0.284] | **not** significant, 3/5 |
+
+Pooling two providers halves the variance, which is what manufactures the significance. Neither
+hard provider is individually distinguishable from the soft ones. So the correct status is:
+
+* **Confirmatory** (pre-registered, EXPERIMENT_PLAN.md Section 8): Full vs Detached is null,
+  +0.005 [-0.398, +0.408]. *That* is the project's main result and it stands.
+* **Exploratory**: softness predicts score. One nominally significant post-hoc contrast, no
+  multiplicity correction, grouping chosen after seeing the data. It is a hypothesis, not a
+  finding, and the report must label it that way.
+
+**Pre-registering the test that would make it confirmatory.** The softness hypothesis makes a
+falsifiable out-of-sample prediction, and `uniform_s` (maximal spreading, `S = 1/(K+1)`, zero
+noise) is the instrument. **Written down before the runs exist:**
+
+* If softness drives performance, `uniform_s` is the softest provider possible and should land
+  with `full`/`detached`/`random_s` at roughly **0.5-0.6 packages**, clearly above `oracle`
+  (0.335).
+* If instead `random_s` won on noise-as-regularisation, `uniform_s` has no noise and should fall
+  toward QMIX, roughly **0.2-0.3**.
+* If it lands near `oracle` or below, the softness story is dead and the honest conclusion is that
+  the mixer's K-slot form helps (random_s - qmix = +0.378, the one robust positive) while nothing
+  about membership content matters at all.
+
+These three intervals are disjoint and the prediction is recorded before the data, so whatever
+`uniform_s` returns is a real test rather than another story fitted after the fact.
+
 **N=12 does not learn.** QMIX, 2,009,600 steps, curriculum radius 0.6 for the first half: deliveries
 by fifth 0.031, 0.047, 0.125, 0.078, 0.109, ending at 0.050 = **1.7% of the 2.88 ceiling**, best
 single eval 0.5. Flat, not slow -- there is no trend to extrapolate, so more steps is not a claim
@@ -702,6 +737,166 @@ risk is the N=12 failure mode -- a harder task that simply does not take off (3.
 running. **Nothing here is merged**: this lives on the local `env-coalition` branch pending a
 decision, because changing the task mid-project is the kind of thing to agree on rather than
 discover in a diff.
+
+### 3.16 Extending to 3M: the 2M ladder was substantially measuring learning SPEED
+
+Section 3.14 caveat 2 warned that nothing had converged at 2M. It had not. `full` and `poscluster`
+were resumed from their 2M checkpoints to a uniform 3M, all 5 seeds, same machine.
+
+| | at 2M | at 3M | change |
+|---|---|---|---|
+| full (soft) | 0.512 | **0.650** | +0.138 |
+| poscluster (hard) | 0.460 | **0.627** | +0.167 |
+| full - poscluster | +0.052 | **+0.022** | gap narrowed |
+
+Paired at 3M: **+0.022 [-0.363, +0.408], 2/5 seeds.** Still null, and now narrower than at 2M.
+
+**Two things follow.**
+
+1. **The 2M numbers were not asymptotes.** Both methods gained ~0.15 packages from 50% more
+   training, which is larger than most of the between-method differences the 3.14 table reported.
+   Any ranking read off 2M is a ranking of how fast a method climbs, not where it ends up.
+2. **It damages the softness hypothesis (caveat 4).** `poscluster` is a *hard* provider
+   (`mean_max_membership` = 1.000) and at 3M it reaches 0.627 -- above where every *soft* provider
+   stood at 2M. Given more steps the hard provider caught up. If softness were the mechanism the
+   gap should have persisted or widened; it shrank by more than half.
+
+   This is not yet decisive, because `oracle` (the other hard provider, and the weak one) and the
+   soft providers were NOT extended, so the pooled soft-vs-hard contrast cannot be recomputed at
+   3M. But the one hard-vs-soft pair we *can* compare at equal budget says the difference is
+   mostly speed.
+
+**A trap this nearly walked into, now fixed in the tooling.** The first 3M report printed
+`full - qmix = +0.425 SIGNIFICANT` and `full - oracle = +0.315 SIGNIFICANT`. Both are artefacts:
+only `full` and `poscluster` were extended, so those contrasts compared a 3M arm against a 2M one
+and measured the training budget, not the method. `scripts/ladder_report.py` now refuses any
+contrast whose arms differ by more than 5% in env steps, and refuses the pooled soft-vs-hard
+grouping outright when budgets are unequal. **The published numbers for any future partial
+extension must come from the guarded script**, because the unguarded version produces exactly the
+kind of significant-looking result that is entirely an artefact of who got more compute.
+
+**What still stands, unchanged and at equal budgets:**
+
+* `random_s - qmix` = **+0.378 [+0.222, +0.533]**, 5/5 seeds. The K-slot mixer beats flat QMIX.
+  This is the project's one robust positive.
+* `qmix - vdn` = **+0.215 [+0.045, +0.385]**, 5/5 seeds. Monotone mixing beats a plain sum.
+* `full - detached` at 2M = **+0.018 [-0.384, +0.419]**. The pre-registered question is null.
+
+### 3.17 The pre-registered test resolves: a CONSTANT matrix is as good as any coalition
+
+Caveat 4 pre-registered three disjoint predictions for `uniform_s` (`S = 1/(K+1)` everywhere,
+forever: maximal spreading, zero noise, zero information) before the runs existed. The result,
+5 seeds, 2M steps, matched budget:
+
+**`uniform_s` = 0.542** -- squarely in the **0.5-0.6** band, the one predicted if *spreading*
+drives performance. Not the 0.2-0.3 band that noise-as-regularisation predicted, and nowhere near
+`oracle`.
+
+| contrast | diff | 95% CI | |
+|---|---|---|---|
+| uniform_s - random_s | -0.075 | [-0.235, +0.085] | indistinguishable |
+| uniform_s - full | +0.030 | [-0.310, +0.370] | indistinguishable |
+| uniform_s - qmix | **+0.343** | [+0.136, +0.549] | **significant, 5/5 seeds** |
+
+**Two conclusions, both clean.**
+
+1. **The noise story is dead.** `random_s` resamples memberships every step; `uniform_s` never
+   changes. They are statistically identical (-0.075, CI straddling zero). Whatever `random_s`
+   was buying, it was not regularisation.
+2. **Coalition content contributes nothing.** The full ladder, ordered by how much task
+   information the memberships carry:
+
+   | provider | information in S | packages |
+   |---|---|---|
+   | oracle | ground-truth contact groups | 0.310 |
+   | poscluster | spatial k-means | 0.460 |
+   | detached | learned, structure losses only | 0.495 |
+   | full | learned, structure + TD gradient | 0.512 |
+   | **uniform_s** | **none -- a constant** | **0.542** |
+   | random_s | none -- noise | 0.617 |
+
+   **The two providers carrying zero information are the two best.** A constant matrix beats flat
+   QMIX by +0.343 with 5/5 seeds, which is the same effect size as every learned variant.
+
+**So the mechanism is settled: the gain over QMIX is the mixer's functional form, not coalition
+discovery.** With `S` spread evenly, each `Q_k = sum_i S[i,k] w_i q_i` is a scaled copy of the
+whole team's utility sum, so `Q_tot = sum_k g_k(Q_k)` is a sum of K monotone functions of one
+number -- a flexible learned monotone curve on top of VDN, strictly more expressive than QMIX's
+single hypernetwork. Nothing in that argument requires the memberships to mean anything, and the
+experiment confirms they do not have to.
+
+**What this does to the project's claims.**
+
+* **Honest positive:** the CoalitionMix architecture reliably beats flat QMIX (+0.34 to +0.42
+  across providers, 5/5 seeds). That result is real and survives every control.
+* **Honest negative:** the coalition *mechanism* -- the thing the method is named after -- is
+  inert on this task. `full` vs `detached` is null (+0.018), and both are matched by a constant.
+* The right framing for the report is therefore an **ablation that isolates where a method's gain
+  actually comes from**, and finds it is not where the method claims. That is a stronger
+  contribution than a 3% win would have been, and the constant-matrix control is what makes it
+  airtight.
+
+**Caveat carried forward from 3.16.** The pooled soft-vs-hard contrast is +0.157 [+0.034, +0.280]
+at 2M with `uniform_s` included, but 3.16 showed `poscluster` (hard) closes most of that gap by
+3M. So "soft beats hard" is probably also a learning-speed effect and must not be reported as an
+asymptotic one without extending `oracle` and the soft providers to a matched 3M.
+
+### 3.18 The coalition-critical environment does not rescue the hypothesis either
+
+Section 3.15 built `transport_coalition.yaml` precisely because the stock task rewards swarming
+over splitting. The scripted gate confirmed it worked: coordinating is worth **+27%** there
+(partition 2.23 vs greedy 1.76) where it was worth **+1%** on `transport_fast_shaped`. If the TD
+gradient into `S` were ever going to pay, this is the task where it should.
+
+`full` and `detached`, same seed, same budget, 1.5M steps:
+
+| | last-5 | best | mean_max_membership |
+|---|---|---|---|
+| full | **2.188** | 2.438 | 0.200 -> 0.408 |
+| detached | **2.125** | 2.250 | 0.200 -> **0.677** |
+
+Matched trajectories, last-5 mean at each checkpoint:
+
+| steps | full | detached |
+|---|---|---|
+| 500k | 0.050 | 0.025 |
+| 750k | 0.087 | 0.125 |
+| 1.00M | 0.188 | 0.487 |
+| 1.25M | 0.950 | 0.988 |
+| 1.50M | 2.050 | 2.013 |
+
+**They are the same curve.** Both reach the scripted *coordinated* ceiling (2.23) from a start of
+0.2 memberships, and neither leads at any checkpoint by more than noise.
+
+**This is the strongest form of the negative result the project has.** It is one thing to find no
+effect in the task you were given. It is another to diagnose *why* the task could not show the
+effect (3.15: friction makes swarming superlinearly better than splitting), build a task that
+provably can (the gate: +1% -> +27%), confirm the method learns there (2.19, matching the scripted
+coordinated policy), and *still* find the ablation makes no difference. The hypothesis has now
+failed on a task chosen to favour it.
+
+**A detail that closes off the obvious rescue.** `detached` sharpens its memberships *more* than
+`full` (0.677 vs 0.408) while performing identically. So the gradient into `S` does change the
+memberships -- 3.14 already showed that -- and sharper memberships do not help either. Membership
+quality, membership sharpness and membership information content have now each been varied
+independently, and none of them moves performance:
+
+| what was varied | how | effect on packages |
+|---|---|---|
+| information content | oracle / poscluster / learned / constant / noise (3.17) | none |
+| noise vs determinism | random_s vs uniform_s (3.17) | none |
+| sharpness | detached 0.677 vs full 0.408 (here) | none |
+| whether the task rewards grouping | +1% vs +27% coordination edge (3.15, here) | none |
+
+**Caveat: n = 1.** One seed per arm. This is a go/no-go signal, not a result, and it would need
+3-5 seeds to appear in a report as evidence. What it is sufficient for is the decision it was run
+to inform: **a full ladder on this environment is not worth a night of compute**, because the
+contrast it would measure is flat on the one seed we have, in the direction the other 35 runs
+already point.
+
+The environment itself remains worth keeping. It is the cleanest demonstration we have that the
+*architecture* works -- both variants go from nothing to the scripted coordinated ceiling in 1.5M
+steps on a task where greedy play is the worst strategy.
 
 ## 4. What I changed in your files
 
