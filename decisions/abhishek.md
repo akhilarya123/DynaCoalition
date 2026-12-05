@@ -769,6 +769,52 @@ at 2M with `uniform_s` included, but 3.16 showed `poscluster` (hard) closes most
 3M. So "soft beats hard" is probably also a learning-speed effect and must not be reported as an
 asymptotic one without extending `oracle` and the soft providers to a matched 3M.
 
+### 3.19 Soft-vs-hard was a learning-speed artefact: falsified at a matched 3M
+
+Caveat 4 flagged the soft-vs-hard split as **post hoc and exploratory**, and 3.16 suspected it was
+a speed effect. `oracle` and `random_s` were extended to 3M so the contrast could be tested at a
+matched budget with both groups represented (`full` + `random_s` soft, `oracle` + `poscluster`
+hard -- 2 v 2, same five seeds, same machine, only the budget changed):
+
+| | soft | hard | difference | |
+|---|---|---|---|---|
+| at 2M | 0.565 | 0.385 | **+0.180 [+0.012, +0.348]** | significant, 4/5 |
+| at 3M | 0.630 | 0.565 | **+0.065 [-0.037, +0.167]** | **not significant**, 4/5 |
+
+**The effect does not survive.** Who gained from the extra 1M steps says why:
+
+| provider | | 2M | 3M | gain |
+|---|---|---|---|---|
+| oracle | hard | 0.310 | 0.503 | **+0.193** |
+| poscluster | hard | 0.460 | 0.627 | +0.167 |
+| full | soft | 0.512 | 0.650 | +0.138 |
+| random_s | soft | 0.617 | 0.610 | -0.007 |
+
+The *hard* providers gained most and the best soft one gained nothing. Hard memberships were not
+worse -- they were **slower**, and `oracle` in particular was badly mis-ranked at 2M: it looked
+like the worst provider in the ladder (0.310, below flat `poscluster`) and at 3M it is mid-pack
+at 0.503, having gained more than anything else in the study.
+
+**So the exploratory hypothesis is dead, and that is the correct outcome.** It was labelled
+exploratory in 3.14 caveat 4, a falsifiable prediction was pre-registered, and a matched-budget
+test killed it. Nothing from it should appear in the report as a finding; it belongs there as a
+worked example of why a post-hoc subgroup split at a single training budget cannot be trusted.
+
+**The ladder's final, defensible state.** Everything below is at a matched budget:
+
+| claim | evidence | status |
+|---|---|---|
+| Monotone mixing beats a plain sum | `qmix - vdn` +0.215 [+0.045, +0.385], 5/5 | **robust** |
+| The K-slot mixer beats flat QMIX | `random_s - qmix` +0.378 [+0.222, +0.533], 5/5; `uniform_s - qmix` +0.323 [+0.162, +0.483], 5/5 | **robust** |
+| Membership *content* is irrelevant | a constant `S = 1/(K+1)` matches every learned variant (3.17) | **robust** |
+| The TD gradient into `S` helps | `full - detached` +0.018 [-0.384, +0.419] at 2M; same curve on the coalition env (3.18) | **null, twice** |
+| Softness predicts performance | +0.180 at 2M, **+0.065 ns at 3M** | **falsified** |
+| Grouping *quality* predicts performance | `oracle` ends mid-pack after being last at 2M | **no** |
+
+One positive that survives every control, one pre-registered null that replicates on a second
+task built to favour it, and one exploratory hypothesis that the project generated and then
+falsified itself.
+
 ## 4. What I changed in your files
 
 Five edits, all minimal. Flagging each so nothing is a surprise:
