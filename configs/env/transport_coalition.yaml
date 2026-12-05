@@ -1,0 +1,37 @@
+# COALITION-CRITICAL TRANSPORT (decisions/abhishek.md 3.15).
+#
+# The stock task does not reward coalitions, and transport_fast_shaped hides the
+# question twice over:
+#   1. 100-step episodes are shorter than one delivery cycle, so working two
+#      packages in parallel has no room to pay off.
+#   2. At M=2 with 6 agents, "walk to your nearest package" already splits the
+#      team 3/3. Greedy play gets the right partition by accident, so there is
+#      nothing for coalition formation to add.
+#
+# This config breaks both. Episodes are 200 steps, and M=4 packages against
+# 3 possible crews (6 agents, 2 needed to overcome friction) means the team MUST
+# agree to leave one package alone. Spreading evenly over all four puts 1-2
+# agents on each, and a lone agent cannot move a package at all.
+#
+# K = 5 > M = 4 keeps the contracts.py slot rule; the N/2 default (3) would not.
+
+env:
+  target: dc.envs.transport:TransportEnv
+  n_agents: 6
+  n_packages: 4
+  obs_dim: 16            # 4 + 6k, k = obs_k_packages
+  state_dim: 42          # 4N + 4M + 2
+  x_dim: 7
+  n_actions: 5
+  episode_limit: 200
+  physics:
+    agent_shaping_factor: 1.0
+    obs_k_packages: 2
+    agent_u_multiplier: 2.0
+    package_mass: 3.0        # friction 2.79, so 2 agents move it and 1 cannot
+    package_friction: 0.93
+    shaping_factor: 100.0
+    delivery_bonus: 25.0
+    collision_penalty: 0.0
+
+k_slots: 5

@@ -40,17 +40,24 @@ p.add_argument("--episodes", type=int, default=32)
 p.add_argument("--masses", type=float, nargs="+", default=[3.0, 5.0])
 p.add_argument("--steps", type=int, default=None,
                help="override episode_limit; parallelism needs an episode longer than one delivery cycle")
+p.add_argument("--packages", type=int, default=None,
+               help="override M; state_dim and k_slots follow (K must exceed M)")
 p.add_argument("--speeds", type=str, nargs="+", default=["none", "0.5", "0.35", "0.25", "0.15"])
 args = p.parse_args()
 
 cfg = load_config("configs/base.yaml", args.env)
 spec = spec_from_config(cfg)
 import dataclasses
+if args.packages:
+    spec = dataclasses.replace(spec, n_packages=args.packages,
+                               state_dim=4 * spec.n_agents + 4 * args.packages + 2,
+                               k_slots_override=args.packages + 1)
 if args.steps:
     spec = dataclasses.replace(spec, episode_limit=args.steps)
 N, M, T = spec.n_agents, spec.n_packages, spec.episode_limit
-if M != 2:
-    raise SystemExit(f"the balanced-crew assignment below assumes M=2, got M={M}")
+PHYS = cfg["env"]["physics"]
+NEED = int((PHYS["package_friction"] * PHYS["package_mass"]) // PHYS["agent_u_multiplier"]) + 1
+N_CREWS = max(1, N // NEED)
 PKG_R, AGENT_R = 0.15 / 2, 0.03
 DIRS = torch.tensor([[0., 0.], [0., 1.], [0., -1.], [-1., 0.], [1., 0.]])
 E = args.episodes
@@ -89,14 +96,34 @@ def gather_pkg(pkg_pos, idx):
 
 
 def partition(data):
-    """M balanced crews, one package each, working in parallel."""
+    """Form exactly N//NEED crews of NEED agents, each on a *different* package.
+
+    Crews go to the N_CREWS packages closest to the goal and ignore the rest.
+    This is what a perfect coalition policy does: agree who works on what, and
+    agree to LEAVE the surplus packages alone rather than spread too thin.
+    """
     agent_pos, pkg_pos, _, goal = parse(data["state"])
-    d = (agent_pos[:, :, None, :] - pkg_pos[:, None, :, :]).norm(dim=-1)   # (E,N,M)
-    margin = d[..., 0] - d[..., 1]          # <0 => prefers package 0
-    order = margin.argsort(dim=1)           # strongest preference for pkg 0 first
-    idx = torch.ones(E, N, dtype=torch.long)
-    half = N // 2
-    idx.scatter_(1, order[:, :half], 0)     # balanced: exactly N/2 per package
+    pkg_to_goal = (pkg_pos - goal[:, None, :]).norm(dim=-1)              # (E,M)
+    chosen = pkg_to_goal.argsort(dim=1)[:, :N_CREWS]                     # (E,C)
+    chosen_pos = torch.gather(pkg_pos, 1, chosen[..., None].expand(-1, -1, 2))
+    d = (agent_pos[:, :, None, :] - chosen_pos[:, None, :, :]).norm(dim=-1)  # (E,N,C)
+
+    # greedy balanced fill: cheapest (agent, crew) first, each crew caps at NEED
+    idx = torch.zeros(E, N, dtype=torch.long)
+    cost = d.clone()
+    filled = torch.zeros(E, N_CREWS, dtype=torch.long)
+    taken = torch.zeros(E, N, dtype=torch.bool)
+    for _ in range(N):
+        flat = cost.view(E, -1).argmin(dim=1)
+        a, c = flat // N_CREWS, flat % N_CREWS
+        rows = torch.arange(E)
+        idx[rows, a] = chosen[rows, c]
+        taken[rows, a] = True
+        filled[rows, c] += 1
+        cost[rows, a, :] = float("inf")                       # agent is spoken for
+        full = filled[rows, c] >= NEED
+        cost[rows[full], :, c[full]] = float("inf")           # crew is full
+        cost = torch.where(torch.isinf(cost).all(dim=(1, 2), keepdim=True), d.clone() + 1e9, cost)
     return push(agent_pos, gather_pkg(pkg_pos, idx), goal)
 
 
@@ -128,6 +155,7 @@ def run(pol, **over):
 
 
 print(f"{args.env}: N={N}, M={M}, {T}-step episodes, {E} parallel envs")
+print(f"crew size needed = {NEED}, so {N_CREWS} crews can run at once against M={M} packages")
 print("threshold to move a package: k * u_mult > friction * mass "
       f"(u_mult={cfg['env']['physics']['agent_u_multiplier']}, "
       f"friction={cfg['env']['physics']['package_friction']})\n")

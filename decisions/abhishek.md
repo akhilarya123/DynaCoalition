@@ -631,6 +631,78 @@ QMIX does not learn" because the threshold is hardcoded at 0.5 packages for N=12
 at 0.225 against a 0.75 reference is learning and beats VDN significantly. The threshold needs to
 scale with the ceiling. Not yet fixed; it is committed and would mislead a reader.
 
+### 3.15 Why the task did not reward coalitions, and an environment that does
+
+Section 3.14 found that *which* coalition forms does not matter: random noise (0.603) beat ground
+truth (0.335). That section blamed "the task is too small". That was wrong, or at least shallow.
+The real reason is physics, and it is measurable.
+
+**The stock task actively rewards NOT forming coalitions.** Friction is a fixed *subtraction*
+(`force = package_friction * package_mass = 0.93 * 3.0 = 2.79`), and each agent contributes
+`agent_u_multiplier = 2.0`. So near the pushing threshold every marginal agent is superlinearly
+valuable:
+
+| agents on one package | force | net | acceleration |
+|---|---|---|---|
+| 1 | 2.0 | -- | cannot move it |
+| 2 | 4.0 | 1.21 | 0.40 |
+| 3 | 6.0 | 3.21 | 1.07 |
+| 6 | 12.0 | 9.21 | **3.07** |
+
+Six agents accelerate a package **7.6x** faster than two. "Swarm one package, deliver it, swarm the
+next" therefore beats splitting into crews. **The method did not fail to find coalitions; it
+correctly found that coalitions are the wrong strategy here.**
+
+**The gate.** `scripts/coalition_gate.py` tests this with scripted policies only -- no learning,
+minutes not hours. All three share the same dribble primitive and differ *only* in which package
+each agent is sent to: `partition` (balanced crews, one package each, in parallel), `swarm`
+(everyone on the package nearest the goal, serially), `dribble` (each agent to its own nearest
+package -- what uncoordinated play looks like).
+
+**Two things hid the question in `transport_fast_shaped`, and neither was the physics:**
+
+1. **100-step episodes are shorter than one delivery cycle.** At 100 steps nobody completes more
+   than one delivery, so working two packages in parallel has no room to pay. At 400 steps the
+   ordering flips: partition 3.22, swarm 2.62.
+2. **At M=2, greedy already gets the right answer.** "Walk to your nearest package" splits 6 agents
+   3/3 by accident. partition 3.22 vs dribble 3.19 -- **a 1% edge for coordinating.** There was
+   nothing for coalition formation to add.
+
+**A dead end worth recording.** I expected to need a cap on package speed (`max_speed`, which VMAS
+`Landmark` supports and we never passed) so that extra pushers stop helping once a crew reaches
+`v_max`. I implemented it and swept it. **It does nothing** at any setting that matters -- packages
+move at ~0.08 and the useful caps sit far above that; at 400 steps `none`, 0.12, 0.10 and 0.08 give
+*identical* results. The code was reverted, so `src/dc/envs/transport.py` is **byte-identical to
+main** and Akhil's file is untouched. The fix was episode length and package count, not physics.
+
+**The configuration that works: `configs/env/transport_coalition.yaml`.** N=6, M=4, 200-step
+episodes, stock mass. Two agents are needed to move a package, so 6 agents form at most **3 crews
+against 4 packages** -- the team must agree to *leave one package alone*. Spreading evenly puts 1-2
+agents on each and a lone agent cannot move a package at all. `k_slots: 5` keeps the contracts.py
+rule K > M (the N/2 default of 3 would violate it); no code change, only existing kwargs.
+
+Scripted ceilings, 96-128 episodes:
+
+| M | partition | swarm | dribble (greedy) | edge for coordinating |
+|---|---|---|---|---|
+| 2 (stock) | 3.22 | 2.62 | 3.19 | **+1%** |
+| 3 | 1.82 | 1.67 | 1.81 | +1% |
+| **4** | **2.23** | 1.72 | 1.76 | **+27%** |
+| 5 | 2.47 | 1.80 | 1.82 | +36% |
+
+M=2 and M=3 are flat; the edge appears only once packages outnumber feasible crews. **M=4 raises
+the signal our method is supposed to exploit from 1% to 27%**, and greedy play becomes the *worst*
+policy rather than the best. M=5 is stronger still (+36%) but needs K=6 = N, which makes slots as
+numerous as agents; M=4/K=5 is the better trade. 200-step episodes beat 400 on both signal and
+cost.
+
+**Status: not yet validated under learning.** A scripted ceiling is not a learning result. The open
+risk is the N=12 failure mode -- a harder task that simply does not take off (3.14). M=4 with
+200-step episodes is a harder problem than `transport_fast_shaped`, and a viability probe is
+running. **Nothing here is merged**: this lives on the local `env-coalition` branch pending a
+decision, because changing the task mid-project is the kind of thing to agree on rather than
+discover in a diff.
+
 ## 4. What I changed in your files
 
 Five edits, all minimal. Flagging each so nothing is a surprise:

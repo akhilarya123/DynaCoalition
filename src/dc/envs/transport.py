@@ -109,24 +109,6 @@ def _make_scenario_class():
             # Gives a real "need >= theta pushers" threshold: motion needs
             # k * agent_u_multiplier > package_friction * package_mass.
             self.package_friction = kwargs.pop("package_friction", 0.93)
-            # Cap on package speed (VMAS ``max_speed``). None = uncapped, the stock
-            # behaviour every config before transport_coalition.yaml relies on.
-            #
-            # Why it exists: friction is a fixed *subtraction*, so near the pushing
-            # threshold every extra agent is superlinearly valuable. At the stock
-            # constants 6 agents accelerate a package 7.6x faster than 2, which makes
-            # "swarm one package, then the next" strictly better than splitting into
-            # crews -- the task actively rewards NOT forming coalitions. A speed cap
-            # turns that into flat diminishing returns once a crew is big enough to
-            # reach v_max, so M disjoint crews moving M packages at v_max beat one
-            # big crew moving them serially. See decisions/abhishek.md 3.15.
-            self.package_max_speed = kwargs.pop("package_max_speed", None)
-            if self.package_max_speed is not None:
-                self.package_max_speed = float(self.package_max_speed)
-                if self.package_max_speed <= 0:
-                    raise ContractError(
-                        f"package_max_speed must be positive or None, got {self.package_max_speed}"
-                    )
             self.obs_k = kwargs.pop("obs_k_packages", 2)
             env_seed = int(kwargs.pop("env_seed", 0))
             self.agent_shaping_factor = float(kwargs.pop("agent_shaping_factor", 0.0))
@@ -183,7 +165,6 @@ def _make_scenario_class():
                     movable=True,
                     mass=self.package_mass,
                     linear_friction=self.package_friction,
-                    max_speed=self.package_max_speed,
                     shape=Box(length=self.package_length, width=self.package_width),
                     color=Color.RED,
                 )
