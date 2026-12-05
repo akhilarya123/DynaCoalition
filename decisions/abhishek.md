@@ -551,6 +551,86 @@ skips runs that already finished, so it can be stopped and restarted.
 
 ---
 
+### 3.14 The full ablation ladder, 5 seeds: the hypothesis fails, and random noise wins
+
+30 runs at N=6 (`transport_fast_shaped`, 2M steps, seeds 0-4) plus a 2M N=12 probe. Score is the
+mean of the last 5 evaluations; the dribble heuristic reaches 0.75, but it is a reference point,
+**not a hard cap** -- §3.13 saw 1.0 on a lucky seed.
+
+| method | grouping | packages | % of 0.75 |
+|---|---|---|---|
+| vdn | none, plain sum | 0.010 | 1% |
+| qmix | none, one monotone mixer | 0.225 | 30% |
+| oracle | **ground truth** (contact) | 0.335 | 45% |
+| poscluster | spatial k-means | 0.402 | 54% |
+| detached | learned, no TD gradient | 0.537 | 72% |
+| full | learned, with TD gradient | 0.542 | 72% |
+| **random_s** | **Dirichlet noise, fresh every step** | **0.603** | **80%** |
+
+**Random noise is first. Ground truth is fifth.**
+
+Paired on the same 5 seeds, 95% CI. Only three contrasts survive:
+
+| contrast | diff | 95% CI | |
+|---|---|---|---|
+| random_s - qmix | **+0.378** | [+0.222, +0.533] | significant, 5/5 seeds |
+| qmix - vdn | **+0.215** | [+0.045, +0.385] | significant, 5/5 seeds |
+| **soft - hard memberships** | **+0.192** | [+0.030, +0.354] | significant, 5/5 seeds |
+| full - detached | +0.005 | [-0.398, +0.408] | null |
+| random_s - full | +0.060 | [-0.256, +0.376] | null |
+| full - qmix | +0.318 | [-0.065, +0.700] | trend only |
+
+**What predicts performance is softness, not correctness.** Sorted by `mean_max_membership`:
+
+| method | mean_max_memb | k_eff | packages |
+|---|---|---|---|
+| oracle | 1.000 (hard) | **1.31** | 0.335 |
+| poscluster | 1.000 (hard) | 3.00 | 0.402 |
+| detached | 0.663 (soft) | 2.00 | 0.537 |
+| random_s | 0.521 (soft) | 3.00 | 0.603 |
+| full | 0.432 (soft) | 3.00 | 0.542 |
+
+The three soft providers cluster at 0.54-0.60, the two hard ones at 0.34-0.40, and the gap holds on
+every seed.
+
+**Mechanism.** `Q_tot = sum_k g_k(Q_k)` with `Q_k = sum_i S[i,k] w_i q_i`. When `S` is soft every
+slot receives a little of every agent, so each `Q_k` is roughly a scaled copy of the whole team's
+utility sum and `Q_tot` becomes a sum of K monotone functions of the same number -- a flexible
+learned monotone curve on top of VDN, strictly more expressive than QMIX's single hypernetwork.
+When `S` is hard each slot sees only its own disjoint subset, which commits to a partition and
+discards information if that partition is not how credit actually splits. The oracle is worst
+because it is hard *and* degenerate: contact is rare at N=6, so nearly every agent sits in the
+background slot and `k_eff = 1.31` -- the ground-truth grouping collapses to about one coalition.
+
+**Conclusion: the gain comes from the mixer's functional form, not from coalition discovery.** The
+TD gradient demonstrably *does* move the groupings (switch rate 0.061 vs 0.000, k_eff 3 vs 2, on
+all 5 seeds) and it does not matter. That is a cleaner negative than "the ablation did nothing".
+This is the pre-registered EXPERIMENT_PLAN.md Section 8 row for "controls match the method".
+
+**Caveat 1 -- random_s is confounded.** It runs `mode: iid`, fresh noise every step (switch rate
+0.751), so its win could be expressiveness *or* noise acting as a regulariser. A `uniform_s`
+provider with `S` fixed at `1/(K+1)` separates them in 5 runs. Not yet run.
+
+**Caveat 2 -- nothing has converged.** Every method is still climbing steeply at 2M; the 4th
+quarter roughly doubles the 3rd. Second-half slopes per 1M steps: qmix +0.230, oracle +0.259,
+poscluster +0.320, detached +0.394, full +0.426, random_s +0.506. **So the table above ranks
+learning speed, not asymptote**, and the soft-vs-hard result is not yet known to survive to
+convergence. This is the single biggest threat to Section 3.14's headline.
+
+**Caveat 3 -- §3.13 is not comparable to this grid.** The shaping implementation changed in
+d9e8cf5 (switched to Akhil's in-env agent shaping) between the two, so §3.13's 1.0 packages and
+this grid's 0.542 are different reward functions, not seed variance alone.
+
+**N=12 does not learn.** QMIX, 2,009,600 steps, curriculum radius 0.6 for the first half: deliveries
+by fifth 0.031, 0.047, 0.125, 0.078, 0.109, ending at 0.050 = **1.7% of the 2.88 ceiling**, best
+single eval 0.5. Flat, not slow -- there is no trend to extrapolate, so more steps is not a claim
+the data supports. N=12 is a documented scaling limitation.
+
+**Known defect in our own figures.** `figures/grid/null_result.md` prints "Environment problem:
+QMIX does not learn" because the threshold is hardcoded at 0.5 packages for N=12/M=4. At N=6, QMIX
+at 0.225 against a 0.75 reference is learning and beats VDN significantly. The threshold needs to
+scale with the ceiling. Not yet fixed; it is committed and would mislead a reader.
+
 ## 4. What I changed in your files
 
 Five edits, all minimal. Flagging each so nothing is a surprise:
