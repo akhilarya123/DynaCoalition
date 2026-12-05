@@ -203,6 +203,41 @@ def test_null_result_reading_matches_the_planted_scenario(scenario, expected):
     assert t["reading"].str.contains(expected).all(), t["reading"].tolist()
 
 
+def test_unequal_budgets_are_refused_rather_than_read():
+    """Regression: resuming only some arms made full - qmix look significant.
+
+    decisions/abhishek.md Section 3.16 -- full and poscluster were extended to 3M
+    while qmix stayed at 2M, and the table happily reported a significant CI that
+    was purely the extra compute.
+    """
+    df = _scenario("full_wins")
+    full = df["algo"] == "full"
+    df.loc[full, "env_step"] = df.loc[full, "env_step"] * 2      # full trained twice as long
+    t = agg.null_result_table(df, reps=500)
+    assert t["reading"].str.contains("UNEQUAL BUDGETS").all(), t["reading"].tolist()
+
+
+def test_budget_skew_is_zero_when_every_arm_matches():
+    df = _scenario("full_wins")
+    n = int(df["n_agents"].iloc[0])
+    assert agg.budget_skew(df, ["full", "detached", "qmix"], n) == pytest.approx(0.0)
+
+
+def test_absolute_threshold_mislabels_a_small_team_and_ceiling_fixes_it():
+    """The 0.5 default is an N=12 number; at N=6 it calls a learning QMIX dead."""
+    df = _scenario("null")
+    # QMIX at 0.225 packages: 30% of the N=6 scripted ceiling of 0.75, i.e. learning.
+    df.loc[df["algo"] == "qmix", "packages_delivered"] = 0.225
+    df.loc[df["algo"].isin(["full", "detached"]), "packages_delivered"] = 0.60
+
+    absolute = agg.null_result_table(df, reps=500)
+    assert absolute["reading"].str.contains("Environment problem").all()
+
+    scaled = agg.null_result_table(df, ceiling=0.75, reps=500)
+    assert not scaled["reading"].str.contains("Environment problem").any(), \
+        scaled["reading"].tolist()
+
+
 def test_a_method_that_fails_while_qmix_learns_is_called_a_bug_suspect():
     df = _scenario("full_wins")
     df.loc[df["algo"] == "full", ["return_mean", "packages_delivered"]] = 0.0

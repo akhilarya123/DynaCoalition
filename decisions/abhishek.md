@@ -668,6 +668,25 @@ scale with the ceiling. Not yet fixed; it is committed and would mislead a reade
 
 ### 3.15 Why the task did not reward coalitions, and an environment that does
 
+> **The code behind 3.15 and 3.18 is NOT on `main`.** It lives on a local branch, `env-coalition`
+> (3 commits, never pushed), on purpose: changing the task mid-project is a decision to take
+> together, not to discover in a diff. These two sections are on `main` anyway, so the record has
+> no holes and 3.19's citation resolves. The branch holds exactly this and nothing else:
+>
+> | path | what it is | status |
+> |---|---|---|
+> | `configs/env/transport_coalition.yaml` | the N=6 / M=4 coalition-critical task | new file |
+> | `scripts/coalition_gate.py` | scripted partition / swarm / dribble ceilings | new file |
+> | `experiments/coalition_env/{full,detached}_n6_s0/` | the n=1 runs reported in 3.18 | new output |
+>
+> **No existing file is modified.** `src/dc/envs/transport.py` is byte-identical to `main` -- the
+> `package_max_speed` experiment described below was reverted. Nothing on `main` reads the new
+> config, so merging it could not change any existing number.
+>
+> To read it without checking out: `git show env-coalition:configs/env/transport_coalition.yaml`.
+> Whether it gets merged is the open question -- say so in your next reply either way, because an
+> argument against it is just as useful as agreement.
+
 Section 3.14 found that *which* coalition forms does not matter: random noise (0.603) beat ground
 truth (0.335). That section blamed "the task is too small". That was wrong, or at least shallow.
 The real reason is physics, and it is measurable.
@@ -733,8 +752,8 @@ cost.
 
 **Status: not yet validated under learning.** A scripted ceiling is not a learning result. The open
 risk is the N=12 failure mode -- a harder task that simply does not take off (3.14). M=4 with
-200-step episodes is a harder problem than `transport_fast_shaped`, and a viability probe is
-running. **Nothing here is merged**: this lives on the local `env-coalition` branch pending a
+200-step episodes is a harder problem than `transport_fast_shaped`, so a viability probe was
+run; 3.18 reports what it found. **Nothing here is merged**: this lives on the local `env-coalition` branch pending a
 decision, because changing the task mid-project is the kind of thing to agree on rather than
 discover in a diff.
 
@@ -898,9 +917,58 @@ The environment itself remains worth keeping. It is the cleanest demonstration w
 *architecture* works -- both variants go from nothing to the scripted coordinated ceiling in 1.5M
 steps on a task where greedy play is the worst strategy.
 
+**Where this lives.** On the `env-coalition` branch with 3.15, not on `main`; see
+the box under 3.15 for what the branch contains.
+
+### 3.19 Soft-vs-hard was a learning-speed artefact: falsified at a matched 3M
+
+Caveat 4 flagged the soft-vs-hard split as **post hoc and exploratory**, and 3.16 suspected it was
+a speed effect. `oracle` and `random_s` were extended to 3M so the contrast could be tested at a
+matched budget with both groups represented (`full` + `random_s` soft, `oracle` + `poscluster`
+hard -- 2 v 2, same five seeds, same machine, only the budget changed):
+
+| | soft | hard | difference | |
+|---|---|---|---|---|
+| at 2M | 0.565 | 0.385 | **+0.180 [+0.012, +0.348]** | significant, 4/5 |
+| at 3M | 0.630 | 0.565 | **+0.065 [-0.037, +0.167]** | **not significant**, 4/5 |
+
+**The effect does not survive.** Who gained from the extra 1M steps says why:
+
+| provider | | 2M | 3M | gain |
+|---|---|---|---|---|
+| oracle | hard | 0.310 | 0.503 | **+0.193** |
+| poscluster | hard | 0.460 | 0.627 | +0.167 |
+| full | soft | 0.512 | 0.650 | +0.138 |
+| random_s | soft | 0.617 | 0.610 | -0.007 |
+
+The *hard* providers gained most and the best soft one gained nothing. Hard memberships were not
+worse -- they were **slower**, and `oracle` in particular was badly mis-ranked at 2M: it looked
+like the worst provider in the ladder (0.310, below flat `poscluster`) and at 3M it is mid-pack
+at 0.503, having gained more than anything else in the study.
+
+**So the exploratory hypothesis is dead, and that is the correct outcome.** It was labelled
+exploratory in 3.14 caveat 4, a falsifiable prediction was pre-registered, and a matched-budget
+test killed it. Nothing from it should appear in the report as a finding; it belongs there as a
+worked example of why a post-hoc subgroup split at a single training budget cannot be trusted.
+
+**The ladder's final, defensible state.** Everything below is at a matched budget:
+
+| claim | evidence | status |
+|---|---|---|
+| Monotone mixing beats a plain sum | `qmix - vdn` +0.215 [+0.045, +0.385], 5/5 | **robust** |
+| The K-slot mixer beats flat QMIX | `random_s - qmix` +0.378 [+0.222, +0.533], 5/5; `uniform_s - qmix` +0.323 [+0.162, +0.483], 5/5 | **robust** |
+| Membership *content* is irrelevant | a constant `S = 1/(K+1)` matches every learned variant (3.17) | **robust** |
+| The TD gradient into `S` helps | `full - detached` +0.018 [-0.384, +0.419] at 2M; same curve on the coalition env (3.18) | **null, twice** |
+| Softness predicts performance | +0.180 at 2M, **+0.065 ns at 3M** | **falsified** |
+| Grouping *quality* predicts performance | `oracle` ends mid-pack after being last at 2M | **no** |
+
+One positive that survives every control, one pre-registered null that replicates on a second
+task built to favour it, and one exploratory hypothesis that the project generated and then
+falsified itself.
+
 ## 4. What I changed in your files
 
-Five edits, all minimal. Flagging each so nothing is a surprise:
+Six edits, all minimal. Flagging each so nothing is a surprise:
 
 | File | Change | Why |
 |---|---|---|
@@ -908,6 +976,38 @@ Five edits, all minimal. Flagging each so nothing is a surprise:
 | `src/dc/mixers/vast.py` | `forward` gains `gt=None, mask=None` (ignored); docstring updated | CoalitionMix forwards both to its provider, so every mixer takes the same call |
 | `tests/test_providers.py` | `_inputs` passes `gt=batch["gt_coalitions"][:, :-1]` | gt is T+1 now, so it has to be aligned with `p` |
 | `tests/test_providers.py` | two `NearestPackageProvider(offset_sign=-1)` → default | `fake.py` now stores `package - agent` (question 11). `test_nearest_honours_the_offset_sign_convention` builds its own `x` and was left alone |
+
+**Sixth edit, `src/dc/analysis/aggregate.py::null_result_table`** -- this one changes a
+*conclusion* your code prints, so it needs your eyes.
+
+`figures/grid/null_result.md` was reporting, for our finished N=6 study:
+
+> `mean_diff 32, ci [11.7, 56.4]` -- "Environment problem: QMIX does not learn. Tune physics,
+> shaping or curriculum."
+
+Both halves were wrong, for two independent reasons:
+
+1. **`min_delivered = 0.5` is an absolute package count tuned for N=12/M=4** (scripted ceiling
+   2.88). At N=6 the ceiling is 0.75, so our QMIX at 0.225 is **30% of what a competent scripted
+   policy manages** and beats VDN significantly (+0.215, 5/5 seeds). It learns. The threshold
+   called it dead purely because 0.225 < 0.5.
+2. **The CI compared arms with different training budgets.** We resumed `full` and `poscluster`
+   to 3M while `qmix` and `detached` stayed at 2M, so that "significant" `[11.7, 56.4]` is 50%
+   more compute, not a method effect (Section 3.16).
+
+Changes, both backward compatible:
+
+* new `ceiling=` / `min_delivered_frac=` (default 0.25) for a scale-free "does QMIX learn?" test;
+  the old absolute `min_delivered` still applies when `ceiling` is None, so existing callers are
+  unaffected.
+* new `budget_skew()` helper, and the table now **refuses to read any row whose arms differ by
+  more than 5% in final `env_step`**, printing `UNEQUAL BUDGETS (32% spread...)` instead of a
+  confident reading. `scripts/ladder_report.py` has the same guard.
+
+Three regression tests added to `tests/test_analysis.py` (40 pass). **Worth deciding together:
+should `make_figures.py` take a `--ceiling` so the scale-free test is the default?** I did not
+wire it, because picking the ceiling per team size is a judgement call that belongs with you --
+ours came from `scripts/heuristic_ceiling.py` (0.75 at N=6, 2.88 at N=12).
 
 **Not touched, left for you:** `tests/test_analysis.py::test_load_metrics_round_trips_a_root_of_runs`
 is flaky and fails on my machine. `next(tmp_path.glob("*/metrics.csv"))` takes filesystem order,
@@ -1035,3 +1135,9 @@ numpy 2.5.5 — a newer stack than you tested on):
   20 unit tests covering monotonicity, the detach ablation, slot permutation invariance, empty
   slots, background gradient, the cut loss recovering planted partitions, and `sg(h)`. Wired the
   structure losses and the `grad_gnn_td` saturation diagnostic into the loop. 237 tests passing.
+- **Sections 3.15 and 3.18 restored to `main`:** both were written on the `env-coalition` branch
+  and so were missing here, which left 3.19 and the summary table in 3.14 citing a 3.18 that no
+  reader could open. Akhil spotted the gap in the numbering. The two sections are now on `main`;
+  the **code stays on the branch** pending a decision, and the box under 3.15 lists exactly what
+  that branch contains and how to read it without checking it out.
+

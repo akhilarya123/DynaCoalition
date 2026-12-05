@@ -1,0 +1,29 @@
+experiments/grid, truncated at 2,000,000 env steps
+score = mean of last 5 evals; ceiling 0.75 = scripted dribble heuristic
+
+method       seeds      steps  packages  %ceil max_memb  k_eff   per seed
+vdn              5  1,952,000     0.005     1%      nan    nan   0.01, 0.01, 0.00, 0.00, 0.00
+qmix             5  1,952,000     0.200    27%      nan    nan   0.25, 0.12, 0.06, 0.38, 0.19
+oracle           5  1,952,000     0.310    41%    1.000   1.31   0.72, 0.40, 0.19, 0.14, 0.10
+poscluster       5  1,952,000     0.460    61%    1.000   3.00   0.50, 0.38, 0.39, 0.33, 0.71
+detached         5  1,952,000     0.495    66%    0.664   2.00   1.09, 0.17, 0.34, 0.28, 0.60
+full             5  1,952,000     0.512    68%    0.422   3.00   0.81, 0.71, 0.12, 0.23, 0.69
+uniform_s        5  1,952,000     0.542    72%    0.250   3.00   0.71, 0.39, 0.49, 0.46, 0.66
+random_s         5  1,952,000     0.617    82%    0.521   3.00   0.64, 0.51, 0.44, 0.66, 0.84
+
+paired contrasts on packages, 95% CI
+  (a contrast is SKIPPED when its two arms trained for different budgets --
+   comparing a 3M arm against a 2M one measures the budget, not the method)
+  full - detached              +0.018  [-0.384, +0.419]  wins 2/5
+  random_s - full              +0.105  [-0.250, +0.460]  wins 3/5
+  uniform_s - random_s         -0.075  [-0.235, +0.085]  wins 2/5
+  uniform_s - full             +0.030  [-0.310, +0.370]  wins 2/5
+  uniform_s - qmix             +0.343  [+0.136, +0.549]  wins 5/5  SIGNIFICANT
+  full - poscluster            +0.052  [-0.274, +0.379]  wins 2/5
+  full - oracle                +0.203  [-0.112, +0.517]  wins 4/5
+  full - qmix                  +0.312  [-0.104, +0.729]  wins 4/5
+  random_s - qmix              +0.417  [+0.248, +0.587]  wins 5/5  SIGNIFICANT
+  qmix - vdn                   +0.195  [+0.045, +0.345]  wins 5/5  SIGNIFICANT
+
+  soft ['full', 'detached', 'random_s', 'uniform_s'] vs hard ['oracle', 'poscluster']
+  soft - hard                  +0.157  [+0.034, +0.280]  wins 5/5  SIGNIFICANT

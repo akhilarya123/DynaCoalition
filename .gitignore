@@ -235,3 +235,4 @@ outputs/
 experiments/**/*.pt
 experiments/**/videos/
 experiments/**/eval/
+figures/replay/*.gif
