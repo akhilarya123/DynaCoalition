@@ -56,6 +56,10 @@ p.add_argument("--strengths", type=float, nargs="+", default=None,
 p.add_argument("--collision", type=float, nargs="+", default=[0.0],
                help="collision_penalty values to score (reward-only lever)")
 p.add_argument("--steps", type=int, default=None, help="override episode_limit")
+p.add_argument("--cap", type=str, nargs="+", default=["none"],
+               help="package_max_speed values. Once a crew reaches v_max extra pushers add "
+                    "nothing, which is SMAC's overkill: surplus agents are discarded rather "
+                    "than merely redundant. Parallelism is capped by M, not N (3.23).")
 p.add_argument("--crew", type=int, default=None,
                help="crew size for `partition`. Default derives it from the force threshold "
                     "k*u > friction*mass -- but 3.21 showed that threshold does NOT hold in "
@@ -219,11 +223,15 @@ for masses in SETS:
     label = "homogeneous" if len(set(MASSES)) == 1 else "heterogeneous"
     print(f"masses {MASSES}  ->  crews needed {needs}  (sum {sum(needs)} vs N={N})   [{label}]")
     for coll in args.collision:
-        res = {n: run(f, package_mass=MASSES, collision_penalty=coll) for n, f in POLS}
-        head = f"  collision_penalty={coll:<5}"
-        print(f"{head} {'':<4}" + "".join(f"{n:>12}" for n, _ in POLS))
-        print(f"{'':<24}deliveries" + "".join(f"{res[n][0]:>12.2f}" for n, _ in POLS))
-        print(f"{'':<24}return    " + "".join(f"{res[n][1]:>12.1f}" for n, _ in POLS))
-        a, pa = res["assign"], res["partition"]
-        print(f"{'':<24}assign - partition:  deliveries {a[0] - pa[0]:+.2f}   return {a[1] - pa[1]:+.1f}")
+        for capstr in args.cap:
+          cap = None if capstr == "none" else float(capstr)
+          res = {n: run(f, package_mass=MASSES, collision_penalty=coll,
+                        package_max_speed=cap) for n, f in POLS}
+          head = f"  coll={coll:<5} cap={capstr:<5}"
+          print(f"{head} {'':<4}" + "".join(f"{n:>12}" for n, _ in POLS))
+          print(f"{'':<24}deliveries" + "".join(f"{res[n][0]:>12.2f}" for n, _ in POLS))
+          print(f"{'':<24}return    " + "".join(f"{res[n][1]:>12.1f}" for n, _ in POLS))
+          sw = res["swarm"][0] or 1e-9
+          print(f"{'':<24}partition / swarm = {res['partition'][0] / sw:.2f}x"
+                f"   partition / dribble = {res['partition'][0] / (res['dribble'][0] or 1e-9):.2f}x")
     print()
