@@ -1699,3 +1699,104 @@ assignment is fixed at reset, so nothing has ever required `S` to CHANGE during 
 `package_max_speed` from the env config. A first pass without it printed `cap=none` and showed
 `assign/swarm = 0.94x` on v4 -- the uncapped swarm rushes packages and the margin vanishes.
 With `--cap 0.06` the sweep in 3.27 reproduces exactly (2.05x / 1.45x). Always pass `--cap`.
+
+### 3.29 v5 PROPOSAL: finite package set, no respawn, time-decayed mass reward
+
+**STATUS: PROPOSAL. Nothing below is measured.** Abhishek's design, written up so the gate
+work can start. The gate must screen it before any env code is written -- that is the 3.28
+discipline, and the v3 counter-example (3.25 -> 3.27) is why.
+
+**Why this design and not heterogeneous agents.** 3.28 established the rule: SCARCITY is what
+makes membership content pay, and anything that relieves scarcity kills the contrast. Respawn
+is a scarcity valve. Because a fresh package always appears, "go to the nearest package" is a
+COMPLETE strategy that never pays a price for ignoring anything, so the team is never obliged
+to serve a specific package. Remove respawn and ignoring a package forfeits its reward
+permanently. Note the mechanism precisely: `_respawn` places uniformly over the whole arena
+(`spawn_radius is None` in every config we run), NOT near the goal, and initial placement is
+uniform too -- so all packages share a distance distribution and the 42/27/14/17 per-package
+split measured on v3 is driven by MASS, not by travel. Respawn removes the OBLIGATION, not the
+distance.
+
+**The second thing it buys, which no previous task has.** With M > what N can serve at once and
+no respawn, the team must SEQUENCE: form a crew, deliver, dissolve, re-form on the next
+package. This is the first task in the project where the correct `S` must CHANGE within an
+episode. In v2/v3/v4 the correct assignment is fixed at reset, which is why nothing so far has
+exercised the "Dyna" in DynaCoalition. It gets there with no new physics, unlike the
+precedence/corridor idea, which needs a new mechanism.
+
+#### Env changes (four, all in transport.py)
+
+1. **`package_respawn: bool = True`.** When false, a delivered package leaves play. VMAS cannot
+   delete entities mid-episode, so: keep `active_mask` (E,M); on delivery set active=False, park
+   the body outside the arena, zero its velocity. Delivery detection, `gt_coalitions` contact
+   and the nearest-k observation must all consult `active_mask`. `delivered_total` then caps at M.
+
+2. **Shaping must drop the inactive term, and re-baseline.** `Phi = -shaping_factor * sum_k
+   dist(pkg_k, goal)` (post_step, line ~388). Parking a package is a teleport, so without a
+   re-baseline the next step pays `self.shaping - g*new_shaping` on a body that jumped -- a huge
+   spurious term. The existing code already handles the respawn case at line 450
+   (`self.shaping = torch.where(delivered, newdist, self.shaping)`) and the agent analogue at
+   418; v5 needs the same for removal, PLUS zeroing inactive entries in both `shaping` and
+   `self.shaping` so the term contributes exactly 0 forever after. With `shaping_gamma < 1` a
+   frozen-but-nonzero term drips `(1-g)*shaping_k` every step, which is why zeroing is required
+   rather than freezing. **This is the trap to test first.**
+
+3. **Time-decayed, mass-scaled bonus.** Reward for delivering package k at step t:
+   `B * (m_k / mean_m) * d(t)`, `d(t) = f + (1-f) * (1 - t/T)`.
+   The floor `f` matters: with `f = 0` a late delivery is worth ~nothing and abandoning the
+   awkward package becomes optimal again -- which recreates the exact pathology the design is
+   meant to remove. Start at `f = 0.4` and screen `f` on the gate.
+
+4. **No early termination.** Once all M are delivered the rest of the episode is dead time.
+   Terminating early is NOT free: `loop.py:158` sets `batch["mask"] = torch.ones_like(...)`, so
+   the training loop has no variable-length-episode support and would need changing. Accept the
+   wasted steps for v5-v1; the time decay already penalises slowness. Revisit only if the waste
+   is measured to matter.
+
+#### Config sketch
+
+`N = 6`, `M = 6`, masses `[1.5, 1.5, 3.0, 3.0, 4.5, 4.5]`. With `agent_u_multiplier: 2.0` and
+`package_friction: 0.93`, crews are `ceil(0.93*m/2) = [1,1,2,2,3,3]`, demand **12 against a
+supply of 6 -- 2x oversubscribed**, versus v4's 9-vs-6 (1.5x). Keep `delivery_bonus: 150`,
+`shaping_factor: 100`, `delivery_bonus_mass_scaled: true`, `collision_penalty: 0.0`,
+`package_max_speed: 0.06`, stiction crews `[1,1,2,2,3,3]`.
+
+Two knock-on changes: `state_dim = 4N + 4M + 2 = 50`, and `k_slots` must be >= M so `oracle`
+can give every package its own slot, i.e. **7 columns, up from 6**. More slots means more mixer
+heads; whether that alone shifts results is a confound to control, so re-run a v4 arm at
+`k_slots: 7` if v5 and v4 are ever compared directly. Episode limit probably needs 600, not
+400, since six packages must be done serially -- but longer episodes cost env-steps linearly,
+so screen the makespan on the gate and set T from it rather than guessing.
+
+#### Gate changes (scripts/coalition_gate.py)
+
+1. **`--no-respawn`** -- drop delivered packages from the target set instead of re-targeting them.
+2. **`--decay FLOOR`** -- apply `d(t)` to the bonus so the policies are scored on the real reward.
+3. **`assign` must become a SCHEDULER.** Today it picks an affordable subset ONCE
+   (`_targets`/`_fill`). Under no-respawn that is wrong: after a crew finishes, the agents are
+   free and must be re-planned onto what remains. Without this change `assign` is not the
+   ceiling and the whole comparison is invalid.
+4. **New baseline `serial`** -- all six agents on one package at a time, heaviest-first and
+   nearest-first variants. Under a decayed reward this may well be strong, and it is the honest
+   floor for "does splitting beat not splitting". `swarm` is not a substitute: it is
+   nearest-to-goal serially and does not consider mass.
+5. **New metrics.** Delivery COUNT saturates at M and stops discriminating, so report
+   `completion` (fraction of M delivered) and `makespan` (step of the last delivery).
+6. Keep the homogeneous control row from 3.24 that must read `+0.00`.
+
+#### What the gate can and cannot settle
+
+CAN: whether `assign - partition` survives at 2x oversubscription; whether `serial` beats
+splitting under decay (if it does, the design is dead and costs nothing); the right `f` and `T`;
+whether heterogeneous strengths -- rejected in 3.28 at v4's scarcity level -- behave differently
+at 2x, which is a genuinely open question since the premise changed.
+
+CANNOT: whether a learner can realize any of it. v5 is sparser and longer-horizon than v4, and
+v4 is already slow off the floor. That needs a flat-QMIX learnability probe, and per 3.27 the
+answer does not follow from the gate.
+
+**Throughput note.** Every run so far has been on CPU: `torch 2.15.0+cpu` on a machine with an
+RTX 3070 Ti. VMAS is built for GPU-batched physics and 64 envs on CPU is far below its design
+point. `scripts/train.py` already takes `--device` and `get_device("auto")` would select CUDA,
+so the only missing piece is the CUDA torch build. Before v5 training, this is worth measuring:
+install, then re-run a known v2 config and confirm the curve matches before trusting anything.
