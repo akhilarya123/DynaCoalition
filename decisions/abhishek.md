@@ -1636,3 +1636,66 @@ blunts the coordination-vs-swarm signal, because six agents always clear any sin
 threshold while a split risks stranding a crew. `150 / 100 / mass` (2.05x and 1.45x) is the
 balanced point and is what a v4 should use. **None of this is trained yet.**
 
+
+### 3.28 Heterogeneous agent strengths RELIEVE the scarcity that v4's structure depends on
+
+v4 is now built (`configs/env/transport_coalition_v4.yaml` on `env-coalition`: v3 plus
+`delivery_bonus: 150` and `delivery_bonus_mass_scaled: true`) and a flat-QMIX learnability
+probe is running. Separately I screened the obvious "next harder task" on the gate before
+writing any environment code, and it failed. Recording it so nobody spends a day building it.
+
+**The proposal.** Every task through v4 has identical agents, so *which* agents form a crew
+is free by symmetry: `S` only ever has to encode group SIZES, never group IDENTITIES. v2
+needed only "three groups of two" (a constant matrix gets that free, which is 3.26's null);
+v3/v4 add "sizes 1/2/3/3". Giving agents different strengths and making the breakaway a FORCE
+threshold instead of a head count looked like the way to make identity matter.
+
+**Measured, four configurations, all negative.** Gate on the v4 config, `--cap 0.06`,
+`--collision 0.0`, 128 episodes, mass reward, bonus 150 / shaping 100:
+
+| strengths | mean | total | assign | partition | assign-partition (MASS) | assign/swarm |
+|---|---|---|---|---|---|---|
+| `[2,2,2,2,2,2]` (v4) | 2.00 | 12 | 547.6 | 267.0 | **+4.07** | 1.45x |
+| `[1,1,1,2,2,3]` | 1.67 | 10 | 633.5 | 636.0 | +0.21 | 1.46x |
+| `[1,1,2,2,3,3]` | 2.00 | 12 | 723.4 | 728.6 | -0.14 | 1.55x |
+| `[1,1,1,1,4,4]` | 2.00 | 12 | 531.8 | 533.3 | -0.22 | 1.35x |
+
+Rows 1 and 4 are a matched control: same mean strength, same total force, same masses, and the
+ONLY difference is spread. The contrast still collapses from +4.07 to -0.22, so this is not an
+artifact of handing the fleet more total capacity. **Spread alone is sufficient to destroy the
+structure.**
+
+**Why, and the design rule to keep.** What generates v4's structure is SCARCITY, not variety.
+Crew demand is `[1,2,3,3]`, summing to 9 against N=6, so the full set is infeasible: you must
+choose a subset and send exactly the right number, and a wrong-sized crew wastes everything.
+Against a force threshold a strong agent is worth more than its head count -- under
+`[1,1,1,1,4,4]`, `{4,1} = 5 > 0.93*4.5` moves a heavy package with TWO bodies instead of three,
+and the best allocation becomes `{4,1} {4,1} {1,1}`, which delivers all four packages with
+exactly six agents. Demand falls to meet supply, the task becomes feasible, and there is
+nothing left to allocate well. The `partition` column shows it directly: 267 -> 533, i.e. the
+BLIND policy is what improves.
+
+> **Rule.** Any spread in agent strength raises the fleet's effective capacity at fixed total
+> force. Heterogeneity is a scarcity-RELIEF mechanism, and scarcity is the thing that makes
+> membership content pay. The two work against each other. Do not reach for heterogeneous
+> agents to make a task harder.
+
+**Two caveats.** (1) The gate sums strengths (`gain = SVEC[a]`) but the ENV counts heads
+(`crew = (labels == (k+1)).sum(dim=-1)`, transport.py:638), so these rows describe a
+force-threshold environment that does not exist. That is the point -- the gate screened it in
+about ten minutes and no env code was written. Contrast v3, where stiction, a config and ten
+tests were built before the reward turned out to make all of it irrelevant (3.27).
+(2) `assign` is a scripted heuristic, so a negative `assign - partition` strictly means "this
+planner loses to that planner", not "no policy could exploit this". The matched A/D control and
+the feasibility arithmetic are what make the causal story credible, not the sign alone.
+
+**What this leaves for a v5 if v4 saturates.** Not heterogeneity. The remaining axis that
+preserves scarcity is PRECEDENCE or DEADLINES -- package B undeliverable until A clears a
+corridor, or staggered expiry times -- which forces crews to dissolve and re-form mid-episode.
+It is also the only proposal that exercises the "Dyna" in DynaCoalition: in v2/v3/v4 the correct
+assignment is fixed at reset, so nothing has ever required `S` to CHANGE during an episode.
+
+**Replication note.** The gate takes the speed cap as its own `--cap` flag and does NOT read
+`package_max_speed` from the env config. A first pass without it printed `cap=none` and showed
+`assign/swarm = 0.94x` on v4 -- the uncapped swarm rushes packages and the margin vanishes.
+With `--cap 0.06` the sweep in 3.27 reproduces exactly (2.05x / 1.45x). Always pass `--cap`.
