@@ -698,12 +698,21 @@ valuable:
 
 | agents on one package | force | net | acceleration |
 |---|---|---|---|
-| 1 | 2.0 | -- | cannot move it |
+| 1 | 2.0 | -- | **still delivers, at 0.005/step** (see the correction below) |
 | 2 | 4.0 | 1.21 | 0.40 |
 | 3 | 6.0 | 3.21 | 1.07 |
 | 6 | 12.0 | 9.21 | **3.07** |
 
-Six agents accelerate a package **7.6x** faster than two. "Swarm one package, deliver it, swarm the
+Six agents accelerate a package **7.6x** faster than two.
+
+**Correction (added later, and it matters more than the table).** The "1 agent cannot move it" row
+is **wrong**, and Akhil had already recorded why in his own `akhil.md` 4.3: *"A single pusher is not
+stuck under friction. I predicted it would be, and it was not: k=1 creeps at about 0.005 units/step
+(200 steps per unit)."* VMAS applies Coulomb friction only to something already moving, so a lone
+agent gets a small kick every step. I re-measured it directly: **one agent delivers a package 1.0
+units away in 201 steps, two in 107.** The force threshold `k * u > friction * mass` that this whole
+task was designed around **does not hold in VMAS**. Coalitions were never physically required --
+only faster. See 3.21. "Swarm one package, deliver it, swarm the
 next" therefore beats splitting into crews. **The method did not fail to find coalitions; it
 correctly found that coalitions are the wrong strategy here.**
 
