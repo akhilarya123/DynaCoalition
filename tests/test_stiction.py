@@ -84,3 +84,16 @@ def test_a_delivered_package_is_not_recounted_while_frozen():
         _, _, _, info = env.step(torch.full((4, 6), 1, dtype=torch.long))
     # Nothing can move, so nothing can reach the goal: deliveries must be zero.
     assert float(info["delivered_total"].max()) == 0.0
+
+
+def test_the_mass_scaled_bonus_is_off_by_default():
+    assert build().scenario.delivery_bonus_mass_scaled is False
+
+
+def test_the_mass_scaled_bonus_keeps_its_scale_on_uniform_masses():
+    """Normalising by the mean mass means a uniform-mass env pays exactly the
+    same as the count reward, so turning the flag on cannot silently rescale
+    every existing config."""
+    sc = build(package_mass=3.0, delivery_bonus_mass_scaled=True).scenario
+    mv = sc.package_masses
+    assert [m / (sum(mv) / len(mv)) for m in mv] == [1.0] * 4

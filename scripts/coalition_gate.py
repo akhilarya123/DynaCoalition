@@ -68,6 +68,10 @@ p.add_argument("--crew", type=int, default=None,
                     "pass it here, or partition silently degenerates into swarm when the "
                     "derived crew is big enough that floor(N/crew) == 1.")
 p.add_argument("--packages", type=int, default=None, help="override M")
+p.add_argument("--bonus", type=float, default=None, help="override delivery_bonus")
+p.add_argument("--shaping", type=float, default=None, help="override shaping_factor")
+p.add_argument("--mass-reward", action="store_true",
+               help="pay per unit mass delivered instead of per package")
 p.add_argument("--stiction", type=float, nargs="+", default=None,
                help="minimum crew per package for it to move AT ALL (static friction). "
                     "One value per package, or one value for all. Omit = off.")
@@ -268,7 +272,10 @@ for masses in SETS:
         for capstr in args.cap:
           cap = None if capstr == "none" else float(capstr)
           res = {n: run(f, package_mass=MASSES, collision_penalty=coll,
-                        package_max_speed=cap, package_stiction_crew=STIC)
+                        package_max_speed=cap, package_stiction_crew=STIC,
+                        delivery_bonus_mass_scaled=args.mass_reward,
+                        **({"delivery_bonus": args.bonus} if args.bonus else {}),
+                        **({"shaping_factor": args.shaping} if args.shaping is not None else {}))
                  for n, f in POLS}
           head = f"  coll={coll:<5} cap={capstr:<5}"
           print(f"{head} {'':<4}" + "".join(f"{n:>12}" for n, _ in POLS))

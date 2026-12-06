@@ -102,6 +102,17 @@ def _make_scenario_class():
             self.goal_radius = kwargs.pop("goal_radius", 0.15)
             self.shaping_factor = kwargs.pop("shaping_factor", 100.0)
             self.delivery_bonus = kwargs.pop("delivery_bonus", 5.0)
+            # Pay per unit MASS delivered instead of per package. Under a count
+            # reward every package is worth the same +1, so a heavy one is a TRAP:
+            # same payoff for ~3x the agent-seconds, and the best policy is to
+            # ignore it. Measured on the scripted gate for v3 (3.25): mass-aware
+            # assignment beats mass-blind partition 2.38x on MASS delivered but
+            # only 1.58x on COUNT, and flat QMIX saturates the count ceiling
+            # (2.10 of 2.21). The coalition structure is only worth anything if
+            # the reward is denominated in the thing that makes packages differ.
+            # Normalised by the mean mass so delivery_bonus keeps its old scale.
+            self.delivery_bonus_mass_scaled = bool(
+                kwargs.pop("delivery_bonus_mass_scaled", False))
             self.collision_penalty = kwargs.pop("collision_penalty", 0.0)
             self.contact_threshold = kwargs.pop("contact_threshold", 0.02)
             # Coulomb-style kinetic friction on packages (VMAS ``linear_friction``,
@@ -386,7 +397,13 @@ def _make_scenario_class():
             eye = torch.eye(self.n_agents, dtype=torch.bool, device=d.device)
             n_coll = ((d < 2 * self.agent_radius) & ~eye).sum((1, 2)).float() / 2
 
-            bonus, coll = self.delivery_bonus * n_del, -self.collision_penalty * n_coll
+            if self.delivery_bonus_mass_scaled:
+                mv = torch.tensor(self.package_masses, device=delivered.device,
+                                  dtype=torch.float)
+                paid = (delivered.float() * mv).sum(-1) / float(mv.mean())
+            else:
+                paid = n_del
+            bonus, coll = self.delivery_bonus * paid, -self.collision_penalty * n_coll
             self._rew = r_pkg + r_agent + bonus + coll
             self._parts = {"package": r_pkg, "agent": r_agent, "bonus": bonus, "collision": coll}
             self.shaping = shaping
