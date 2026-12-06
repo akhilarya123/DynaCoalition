@@ -30,8 +30,13 @@ def main() -> None:
     p.add_argument("--episodes", type=int, default=32, help="greedy episodes to sample; the best is drawn")
     p.add_argument("--out", default="figures/replay")
     p.add_argument("--fps", type=int, default=15)
-    p.add_argument("--episode", type=int, default=None, help="draw this episode index instead of the best")
+    p.add_argument("--episode", type=int, default=None, help="draw this episode index instead")
+    p.add_argument("--pick", choices=("best", "median", "worst"), default="best",
+                   help="best = most deliveries (what the policy can do); median = a TYPICAL "
+                        "episode, which is the honest one to look at, since the best episode "
+                        "of 32 is a tail sample")
     p.add_argument("--title", default=None)
+    p.add_argument("--name", default=None, help="output filename stem; defaults to the run dir name")
     args = p.parse_args()
 
     import matplotlib
@@ -83,9 +88,19 @@ def main() -> None:
         )
 
     delivered = extras["delivered_total"].cpu().numpy()
-    idx = int(args.episode) if args.episode is not None else int(np.argmax(delivered))
-    print(f"{run.name} @ {trainer.env_step:,} steps | deliveries per episode: "
-          f"mean {delivered.mean():.2f}, best {delivered.max():.0f} (episode {idx})")
+    order = np.argsort(delivered, kind="stable")
+    if args.episode is not None:
+        idx = int(args.episode)
+    elif args.pick == "best":
+        idx = int(order[-1])
+    elif args.pick == "worst":
+        idx = int(order[0])
+    else:
+        idx = int(order[len(order) // 2])
+    print(f"{run.name} @ {trainer.env_step:,} steps | deliveries/episode: "
+          f"mean {delivered.mean():.2f}, median {float(np.median(delivered)):.1f}, "
+          f"best {delivered.max():.0f} | drawing {args.pick} = episode {idx} "
+          f"({int(delivered[idx])} delivered)")
 
     N, M = spec.n_agents, spec.n_packages
     st = batch["state"][idx].cpu().numpy()            # (T+1, state_dim)
@@ -136,7 +151,7 @@ def main() -> None:
         return [gcirc, *boxes, dots, title]
 
     out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
-    gif = out / f"{run.name}_ep{idx}.gif"
+    gif = out / f"{args.name or run.name}_{args.pick}_ep{idx}.gif"
     anim = animation.FuncAnimation(fig, draw, frames=T, interval=1000 // args.fps, blit=False)
     anim.save(gif, writer=animation.PillowWriter(fps=args.fps))
     plt.close(fig)
