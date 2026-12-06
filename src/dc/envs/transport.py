@@ -109,6 +109,12 @@ def _make_scenario_class():
             # Gives a real "need >= theta pushers" threshold: motion needs
             # k * agent_u_multiplier > package_friction * package_mass.
             self.package_friction = kwargs.pop("package_friction", 0.93)
+            # Hard cap on package speed (VMAS ``max_speed``). This is the only
+            # physics route we have to a NON-MONOTONE payoff in crew size: once a
+            # crew is big enough to reach v_max, extra pushers add nothing, so
+            # surplus agents are wasted the way surplus damage is wasted to SMAC's
+            # overkill. None = uncapped. See 3.21.
+            self.package_max_speed = kwargs.pop("package_max_speed", None)
             self.obs_k = kwargs.pop("obs_k_packages", 2)
             env_seed = int(kwargs.pop("env_seed", 0))
             self.agent_shaping_factor = float(kwargs.pop("agent_shaping_factor", 0.0))
@@ -203,6 +209,7 @@ def _make_scenario_class():
                     movable=True,
                     mass=self.package_masses[k],
                     linear_friction=self.package_friction,
+                    max_speed=self.package_max_speed,
                     shape=Box(length=self.package_length, width=self.package_width),
                     color=Color.RED,
                 )

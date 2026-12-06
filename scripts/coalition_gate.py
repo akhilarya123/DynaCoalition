@@ -56,6 +56,13 @@ p.add_argument("--strengths", type=float, nargs="+", default=None,
 p.add_argument("--collision", type=float, nargs="+", default=[0.0],
                help="collision_penalty values to score (reward-only lever)")
 p.add_argument("--steps", type=int, default=None, help="override episode_limit")
+p.add_argument("--crew", type=int, default=None,
+               help="crew size for `partition`. Default derives it from the force threshold "
+                    "k*u > friction*mass -- but 3.21 showed that threshold does NOT hold in "
+                    "VMAS (a lone agent delivers, just slowly), so the real floor is whatever "
+                    "finishes inside the deadline. Measure it with scripts/floor_sweep.py and "
+                    "pass it here, or partition silently degenerates into swarm when the "
+                    "derived crew is big enough that floor(N/crew) == 1.")
 p.add_argument("--packages", type=int, default=None, help="override M")
 args = p.parse_args()
 
@@ -151,11 +158,17 @@ def _targets(data, blind):
     dist = (pkg_pos - goal[:, None, :]).norm(dim=-1)                  # (E,M)
     cheap = req[None, :] / max(float(SVEC.max()), 1e-8)               # agents needed if all strong
     order = (cheap * 1000 + dist).argsort(dim=1)
-    budget = (req[order] / U).ceil().cumsum(dim=1) <= N
-    keep = max(1, int(budget.sum(dim=1).clamp(min=1).max().item()))
-    chosen = order[:, :keep]
-    reqs = req[chosen]
-    idx = _fill(agent_pos, pkg_pos, chosen, reqs, blind)
+    if args.crew:                       # measured floor overrides the (false) force threshold
+        keep = max(1, N // args.crew)
+        chosen = order[:, :keep]
+        # a crew is "done" once it holds args.crew agents, whatever the force says
+        reqs = torch.full((E, keep), float(args.crew) * U - 1e-6)
+        idx = _fill(agent_pos, pkg_pos, chosen, reqs, blind=True)
+    else:
+        budget = (req[order] / U).ceil().cumsum(dim=1) <= N
+        keep = max(1, int(budget.sum(dim=1).clamp(min=1).max().item()))
+        chosen = order[:, :keep]
+        idx = _fill(agent_pos, pkg_pos, chosen, req[chosen], blind)
     return push(agent_pos, gather_pkg(pkg_pos, idx), goal)
 
 
