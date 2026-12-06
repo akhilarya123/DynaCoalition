@@ -975,7 +975,14 @@ One positive that survives every control, one pre-registered null that replicate
 task built to favour it, and one exploratory hypothesis that the project generated and then
 falsified itself.
 
-### 3.20 Heterogeneity does NOT make membership content matter; the collision tax works
+### 3.20 Heterogeneity does NOT make membership content matter; the collision tax works [HALF RETRACTED BY 3.24]
+
+> **The mass half of this section is WRONG and must not be cited.** `coalition_gate.py`
+> could not see package mass at all: `assign` and `partition` differed only in agent
+> STRENGTH, so with equal-strength agents they were the same function and the reported
+> `assign - partition = 0.00` was arithmetic, not physics. The *strength* result below
+> (`gate_hetboth`, -0.07) is a real measurement; every *mass* result is vacuous. See 3.24.
+
 
 > **Code on the branch, not `main`.** The per-package `package_mass` and per-agent
 > `agent_u_multiplier` knobs and the rewritten `coalition_gate.py` live on `env-coalition`
@@ -1453,3 +1460,102 @@ numpy 2.5.5 — a newer stack than you tested on):
   on deliveries (3.27 vs 2.18). Adding `collision_penalty` covers the ~66% of an episode the cap
   cannot reach, taking the RETURN edge for coordinating from 1.16x to 1.45-2.08x. A four-arm
   learnability probe is running.
+
+### 3.24 CORRECTION to 3.20: the gate could not see package mass, so it never tested it
+
+Two stacked bugs in `coalition_gate.py`, both of which made `assign` identical to `partition`
+and so guaranteed the answer "heterogeneity does not pay" regardless of the physics.
+
+**Bug 1 -- `--crew` hardcoded the contrast away.** The `--crew` branch added in 3.21 (to replace
+the force threshold that 3.21 had just disproved) ended with `_fill(..., blind=True)`, ignoring
+the `blind` argument it was passed. Every run using `--crew` compared `partition` against itself.
+
+**Bug 2 -- the deeper one. `blind` never referred to mass.** Inside `_fill` it controlled exactly
+one expression:
+
+    gain = torch.full((E,), U) if blind else SVEC[a]
+
+`U` is the mean agent strength and `SVEC[a]` is agent *a*'s own strength. **When all agents are
+equally strong these are the same number**, so `blind` was a no-op and `assign` was byte-identical
+to `partition`. Package mass entered both policies identically, through `req`. The gate's
+"mass-aware vs mass-blind" contrast was really strength-aware vs strength-blind.
+
+So `gate_hetpkg.txt` -- masses `[2,3,4,5]`, strengths all `2.0` -- was structurally incapable of
+showing an effect. Its `+0.00` was a tautology. Only `gate_hetboth.txt`, which varied strengths,
+measured anything real (-0.07).
+
+**This is the third time the crew-size machinery has produced a false conclusion** (3.21 trusted
+the force threshold; 3.22 mis-stated parallelism as `floor(N/k)`; now this). The common thread is
+that each time the *control* was never checked against a case where it had to differ. The fix
+carries its own check: with homogeneous masses `assign - partition` must be exactly `+0.00`, and
+that row is now printed on every run.
+
+**Fixed, a mass-blind policy assumes every package weighs the fleet average.** Re-measured,
+N=6, M=4, cap 0.06, T=400, 128 episodes:
+
+| masses | assign - partition (count) | assign - partition (MASS) |
+|---|---|---|
+| 3, 3, 3, 3 (control) | +0.00 | +0.00 |
+| 1.5, 1.5, 6, 6 | -0.06 | -0.83 |
+| 1, 1, 8, 8 | -0.35 | **+0.25** |
+
+**Mass heterogeneity alone still does not pay, but for a reason worth recording.** Under a
+COUNT-based reward a heavy package is a *trap*: it is worth the same +1 as a light one for ~3x the
+agent-seconds, so the mass-blind policy wins by accidentally refusing to over-invest in it. The
+mass-weighted column flips the sign at `[1,1,8,8]`, confirming the reward definition -- not the
+physics -- decides which policy is better. But `+0.25` on a base of ~10 is **2.5%**, against
+partition-beats-swarm at 50%. Mass-weighted reward is **necessary and not sufficient**.
+
+What is missing is a HARD constraint. With kinetic-only friction (3.21) a wrong-sized crew is
+merely slower, never wrong, so every assignment eventually works. That is 3.25.
+
+### 3.25 v3: static friction makes a wrong-sized crew useless, and membership content finally pays
+
+**The knob.** VMAS `linear_friction` is kinetic only -- it opposes motion but never a body at
+rest. That is the root cause of 3.21's finding that a lone agent creeps a heavy package home at
+0.005/step. Real static friction requires applied force to exceed a breakaway value before
+anything moves at all; with equal-strength agents applied force is proportional to crew size, so
+**stiction is exactly a minimum crew**. `package_stiction_crew` (scalar or per-package, default
+`None` = off, so every existing config is untouched; 295 tests pass) freezes a package whose
+contact crew is below its threshold.
+
+**Implementation note, and a bug worth remembering.** The freeze restores position *and* velocity
+from a pre-step snapshot, because the integrator has already advanced the position by the time the
+crew can be counted. The first version reverted unconditionally, which put a just-delivered
+package back ON the goal after `_respawn` had moved it away -- so it re-delivered every step,
+producing **365 deliveries per 400-step episode**. The guard excludes packages delivered this
+step, and `test_stiction.py` locks it.
+
+**The screen.** Scripted gate, N=6, M=4, cap 0.06, T=400, 128 episodes, mass-weighted payoff:
+
+| breakaway crews | assign | partition | swarm | assign/partition | assign/swarm |
+|---|---|---|---|---|---|
+| 2,2,2,2 (homogeneous control) | 8.55 | 8.55 | 5.60 | **1.00x** | 1.53x |
+| 1,1,3,3 | 5.93 | 2.41 | 5.24 | 2.46x | 1.13x |
+| **1,2,3,3** | **7.03** | **2.96** | 5.84 | **2.38x** | 1.20x |
+| 2,2,3,3 | 5.21 | 3.96 | 6.57 | 1.32x | 0.79x |
+| 2,2,2,3 | 6.96 | 6.52 | 6.26 | 1.07x | 1.11x |
+| 1,1,2,4 | 4.93 | 4.82 | 4.38 | 1.02x | 1.13x |
+
+**`[1,2,3,3]` is the first task in this project where forming the RIGHT coalition beats forming
+ANY coalition: 2.38x, against v2's 1.00x.** The requirements sum to 9 against N=6, so they do not
+fit and *no uniform crew size works* -- pick 2 and the two heavy packages never move; pick 3 and
+only two packages get served. A constant membership matrix cannot express `[1,2,3,3]`, which is
+precisely the content `uniform_s` was built to fake and could always fake before.
+
+**Two honest caveats.**
+
+1. **The swarm margin is weak (1.20x, against v2's 1.79x).** Stiction *helps* swarming: six agents
+   exceed any single threshold, so a swarm never gets stuck, while a blind split strands agents on
+   packages that can never move. Tightening the cap does not fix it (0.04 -> 1.18x, 0.03 -> 1.14x,
+   0.02 -> 1.01x); it just scales everything down. v3 trades coordination-vs-swarm margin for
+   membership-content margin.
+2. **Part of the 2.38x is the blind baseline choosing a bad uniform size**, not pure membership
+   content. That is arguably the point -- with heterogeneous requirements no uniform size exists,
+   which is what "content matters" means -- but it should be stated rather than glossed.
+
+**Learnability is unproven.** 3.6 found `collision_penalty` 0.01 alone made "never touch a
+package" an inescapable local optimum. Stiction is a harder wall: early random play may deliver
+literally zero and give no gradient at all. `configs/env/transport_coalition_v3.yaml` is a PROBE
+until a qmix run shows it climbs off the floor.
+
