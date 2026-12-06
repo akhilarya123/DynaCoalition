@@ -1,0 +1,70 @@
+# COALITION-CRITICAL TRANSPORT v4 -- v3 physics, paid by WEIGHT instead of by COUNT.
+#
+# WHY v4 EXISTS. v3 made the physics right and the reward wrong. Stiction means a
+# crew of 3 is the ONLY way to move the heavy packages, so coalition structure is
+# genuinely load-bearing -- but under a count reward every delivery pays the same
+# +25 regardless of mass. A 4.5 package ties up three agents for ~3x the
+# agent-seconds of a 1.5 package and pays identically, so the optimal policy is to
+# IGNORE the heavy packages and farm the light ones. No crew ever needs to form.
+# Measured: flat QMIX reached 2.10 against a scripted COUNT ceiling of 2.21 --
+# 95% saturated, with all the stiction machinery present and irrelevant (3.27).
+#
+# WHAT CHANGED, and why it is two things and not one:
+#
+#   1. delivery_bonus_mass_scaled: true
+#      Payout is proportional to delivered MASS, normalised by the fleet mean, so
+#      a 4.5 package pays 3x a 1.5 package. Now the heavy package is worth roughly
+#      what it costs, and since nobody can move it alone the ONLY way to collect
+#      is to form a crew of 3. This is the conceptual fix.
+#
+#   2. delivery_bonus: 25 -> 150
+#      The flag alone is nearly inert. At bonus 25 against shaping_factor 100 the
+#      delivery term is only ~19% of return, so repricing deliveries barely
+#      changes what the learner sees: mass-scaling alone moved the scripted
+#      membership contrast 1.71x -> 1.83x. Raising the bonus makes delivery the
+#      dominant term and the contrast reaches 2.05x. This is the practical fix.
+#
+# WHY 150/100 AND NOT LESS SHAPING. Two gate numbers must stay healthy at once:
+# assign/partition ("does WHO-with-WHOM matter", the coalition-content question)
+# and assign/swarm ("does organising at all beat piling on"). Measured sweep:
+#
+#   bonus  shaping  reward |  assign/partition  assign/swarm
+#      25      100   count |      1.71x             1.81x
+#      25      100   mass  |      1.83x             1.79x
+#     150      100   mass  |      2.05x             1.45x   <-- v4
+#     150       20   mass  |      2.24x             1.25x
+#
+# Cutting shaping buys more contrast but collapses the swarm margin -- the task
+# becomes one a blind swarm nearly matches -- and removes the dense signal that
+# makes stiction learnable at all. 150/100 is the balance point.
+#
+# LEARNABILITY RISK (the v3 lesson, restated). These are GATE numbers from a
+# scripted planner. The gate says the structure is there and worth 2.05x; it does
+# NOT say a learner can find it. v3 proved the gap is real: correct physics, and
+# the learner routed around them because the reward permitted it. The first thing
+# to check on any v4 run is not the return curve but whether the HEAVY packages
+# move at all. If flat QMIX still ignores them, v4 has failed the same way v3 did.
+#
+# Everything below is identical to v3 except the two marked lines.
+env:
+  target: dc.envs.transport:TransportEnv
+  n_agents: 6
+  n_packages: 4
+  obs_dim: 16            # 4 + 6k, k = obs_k_packages
+  state_dim: 42          # 4N + 4M + 2
+  x_dim: 7
+  n_actions: 5
+  episode_limit: 400
+  physics:
+    agent_shaping_factor: 1.0
+    obs_k_packages: 2
+    agent_u_multiplier: 2.0
+    package_mass: [1.5, 3.0, 4.5, 4.5]      # tracks the breakaway crew, so mass is a usable cue
+    package_stiction_crew: [1, 2, 3, 3]     # minimum crew to move AT ALL
+    package_friction: 0.93
+    package_max_speed: 0.06
+    shaping_factor: 100.0
+    delivery_bonus: 150.0                   # CHANGED from v3 (25.0): see note 2
+    delivery_bonus_mass_scaled: true        # CHANGED from v3 (absent): see note 1
+    collision_penalty: 0.0
+k_slots: 5
