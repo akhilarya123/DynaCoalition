@@ -1585,10 +1585,20 @@ were still climbing when the window closed, so their asymptote is NOT establishe
    ~2.9M. That is ~2x, from the per-slot nonlinearity and the extra mixer capacity, with the
    membership held constant.
 
-**Honest caveats.** Single seed. `full`/`detached` never reached plateau, so "learning S costs
-sample efficiency and buys nothing" is consistent with the data but not established -- they were
-tracking `oracle`'s curve, which later caught up. A rank order read before ~1.4M would have been
-wrong twice over, which is the main lesson about reading these curves early.
+**RESOLVED (the arms were left running past the window).** `full` and `detached` did reach the
+plateau, and it is the SAME plateau: `full` 3.42 at 2.02M, `detached` 3.53 at 2.12M, against
+`oracle` 3.3-3.9 and `uniform_s` 3.2-3.9. So the earlier deficit was a lag, not an asymptotic gap,
+exactly as `oracle`'s own lag had been. The clean statement is:
+
+> **All four membership variants converge to the same ceiling. Only flat QMIX is slower. The
+> entire gain is architectural, and none of it is about coalitions.**
+
+Note what this costs: at 1.5M the ranking was `oracle` > `uniform_s` > `detached` > `full`, and
+reading it there would have produced a confident, wrong conclusion -- the third time in this
+project (3.21, 3.22, 3.24) that an early or unchecked read gave a false answer.
+
+**Remaining caveat.** Single seed throughout. The convergence is clear enough to survive that, but
+the ~2x architectural claim needs seeds before it goes in a report.
 
 ### 3.27 v3 is saturated by flat QMIX under a COUNT reward; the mass-weighted reward is required
 
