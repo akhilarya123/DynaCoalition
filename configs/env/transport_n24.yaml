@@ -19,10 +19,12 @@ env:
     agent_radius: 0.03
     goal_radius: 0.15
     contact_threshold: 0.02
-    # Reward: stock-VMAS constants (shaping 100, no collision term), our small delivery bonus.
-    # Agreed after Sync A; bonus is NOT tuned. Every method must use the same values.
+    # Reward: stock-VMAS shaping (100) and no collision term, plus a delivery bonus of 25.
+    # 25 is what every grid run used (Abhishek: delivery has to dominate the shaping or agents farm
+    # the potential; I have not verified that mechanism, only that this is the value that was run).
+    # Report THIS value. Every method must use the same constants.
     shaping_factor: 100.0
-    delivery_bonus: 5.0
+    delivery_bonus: 25.0
     collision_penalty: 0.0
     # Opt-in reward options (off = identical to stock behaviour). See transport.py "Reward options".
     agent_shaping_factor: 0.0   # w2 for the agent-positioning potential; start near 0.1 * shaping_factor

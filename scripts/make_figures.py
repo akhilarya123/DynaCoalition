@@ -15,9 +15,21 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from dc.analysis.aggregate import load_metrics
+from dc.analysis.aggregate import KNOWN_CEILINGS, load_metrics
 from dc.analysis.plots import make_all
 from dc.analysis.synthetic import SCENARIOS, make_synthetic_metrics
+
+
+def _parse_ceilings(items: list[str]) -> dict[int, float]:
+    """``["12=2.88", "6=0.75"]`` -> ``{12: 2.88, 6: 0.75}``."""
+    out = {}
+    for it in items:
+        try:
+            n, v = it.split("=")
+            out[int(n)] = float(v)
+        except ValueError:
+            raise SystemExit(f"--ceiling expects N=VALUE (e.g. 12=2.88), got {it!r}") from None
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -30,13 +42,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--last-k", type=int, default=5, help="evaluations averaged into a run's score")
     ap.add_argument("--reps", type=int, default=2000, help="bootstrap resamples")
     ap.add_argument("--fmt", default="png", choices=["png", "pdf", "svg"])
+    ap.add_argument("--ceiling", nargs="+", metavar="N=VALUE", default=None,
+                    help="scripted-policy packages/episode per team size, e.g. 12=2.88 6=0.75; "
+                         f"replaces the built-in {KNOWN_CEILINGS}. Team sizes without one use the absolute threshold")
+    ap.add_argument("--paired-ci", choices=["t", "bootstrap"], default="t",
+                    help="interval for paired differences (t matches scripts/ladder_report.py)")
     args = ap.parse_args(argv)
 
     if args.synthetic:
         df, mark = make_synthetic_metrics(scenario=args.scenario), "SYNTHETIC"
     else:
         df, mark = load_metrics(args.results), None
-    res = make_all(df, args.out, last_k=args.last_k, reps=args.reps, fmt=args.fmt, watermark=mark)
+    ceilings = _parse_ceilings(args.ceiling) if args.ceiling else dict(KNOWN_CEILINGS)
+    res = make_all(df, args.out, last_k=args.last_k, reps=args.reps, fmt=args.fmt, watermark=mark,
+                   ceilings=ceilings, paired_method=args.paired_ci)
 
     print(f"{df['run_id'].nunique()} runs, {len(df)} evaluation rows -> {args.out}")
     for name, path in res["figures"].items():

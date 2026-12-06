@@ -41,12 +41,12 @@ __all__ = [
 
 COLORS = {
     "qmix": "#7f7f7f", "vdn": "#bcbd22", "vast_spatial": "#8c564b", "poscluster": "#17becf",
-    "random_s": "#9467bd", "nearest": "#e377c2", "detached": "#1f77b4", "full": "#d62728",
+    "random_s": "#9467bd", "uniform_s": "#ff7f0e", "nearest": "#e377c2", "detached": "#1f77b4", "full": "#d62728",
     "oracle": "#2ca02c",
 }
 LABELS = {
     "qmix": "QMIX", "vdn": "VDN", "vast_spatial": "VAST-spatial", "poscluster": "Position clustering",
-    "random_s": "Random S", "nearest": "Nearest package", "detached": "Detached ablation",
+    "random_s": "Random S", "uniform_s": "Uniform S (constant)", "nearest": "Nearest package", "detached": "Detached ablation",
     "full": "Full DynaCoalition", "oracle": "Oracle (contact)",
 }
 _MAIN = ("qmix", "detached", "full", "oracle")  # drawn bold; the rest are controls
@@ -189,6 +189,7 @@ def plot_paired(
     b: str = "detached",
     *,
     reps: int = 10_000,
+    method: str = "t",
     watermark: str | None = None,
 ) -> Figure:
     """Per-seed paired differences ``a - b`` per metric and team size (primary criterion 1)."""
@@ -198,7 +199,7 @@ def plot_paired(
     rng = np.random.default_rng(0)
     for ax, m in zip(axes, metrics):
         seeds = agg.paired_seed_diffs(finals[m], a, b)
-        summ = agg.paired_differences(finals[m], a, b, reps=reps)
+        summ = agg.paired_differences(finals[m], a, b, reps=reps, method=method)
         for i, r in enumerate(summ.itertuples(index=False)):
             d = seeds.loc[seeds["n_agents"] == r.n_agents, "diff"].to_numpy(float)
             ax.scatter(d, i + rng.uniform(-0.12, 0.12, len(d)), s=22, color="#555555", alpha=0.7, zorder=3)
@@ -211,7 +212,7 @@ def plot_paired(
         ax.set_ylim(-0.6, len(summ) - 0.4)
         ax.set_xlabel(f"{_label(a)} - {_label(b)}: {_METRIC_LABEL.get(m, m)}")
         ax.grid(axis="x", alpha=0.25)
-    fig.suptitle("Paired difference per seed (dots), mean and 95% bootstrap CI (diamond)")
+    fig.suptitle(f"Paired difference per seed (dots), mean and 95% {'t' if method == 't' else 'bootstrap'} CI (diamond)")
     _stamp(fig, watermark)
     return fig
 
@@ -365,6 +366,8 @@ def make_all(
     fmt: str = "png",
     dpi: int = 150,
     watermark: str | None = None,
+    ceilings: "float | dict[int, float] | None" = agg.KNOWN_CEILINGS,
+    paired_method: str = "t",
 ) -> dict[str, dict]:
     """Render every figure and table the data supports.
 
@@ -401,7 +404,7 @@ def make_all(
     fig("iqm_return", lambda: plot_iqm(ret, xlabel="IQM of final return", reps=reps, watermark=watermark))
     fig("iqm_packages", lambda: plot_iqm(pk, xlabel="IQM of packages delivered", reps=reps, watermark=watermark))
     fig("paired_full_vs_detached",
-        lambda: plot_paired({"return_mean": ret, "packages_delivered": pk}, watermark=watermark),
+        lambda: plot_paired({"return_mean": ret, "packages_delivered": pk}, method=paired_method, watermark=watermark),
         "full", "detached")
     fig("ari_curves", lambda: plot_ari_curves(df, watermark=watermark), metric="ari_contact")
     if ari.empty:
@@ -420,11 +423,13 @@ def make_all(
 
     table("iqm_return", agg.iqm_table(ret, reps=reps))
     if {"full", "detached"} <= set(df["algo"]):
-        paired = {"return_mean": agg.paired_differences(ret), "packages_delivered": agg.paired_differences(pk)}
+        paired = {"return_mean": agg.paired_differences(ret, method=paired_method),
+                  "packages_delivered": agg.paired_differences(pk, method=paired_method)}
         table("paired", pd.concat([t.assign(metric=m) for m, t in paired.items()], ignore_index=True))
         crit = agg.full_beats_detached(paired)
         table("success_criteria", crit)
-        table("null_result", agg.null_result_table(df, last_k=last_k))
+        table("null_result", agg.null_result_table(df, last_k=last_k, ceiling=ceilings, method=paired_method,
+                                                     metric="packages_delivered"))
         table("diagnostics_runs", agg.diagnostics_summary(df, "full"))
     else:
         for name in ("paired", "success_criteria", "null_result", "diagnostics_runs"):

@@ -17,6 +17,11 @@ reward options and a curriculum, fixed the code defaults, and dropped the script
 of his. All of that has now been run on my M1: `tests/test_reward.py` plus `tests/test_env_contract.py` give 32 passed, and the full
 suite gives 264 passed, 1 skipped (the `rliable` import on pandas 3, expected).
 
+**Since the grid:** Abhishek ran the full ladder (QMIX, VDN, Full, Detached, oracle, position clustering, random and uniform S) at
+N=6 to 3M steps, 5 seeds, found no Full-vs-Detached effect, and changed `analysis/aggregate.py` to stop it printing false
+conclusions. I adopted his change, fixed a third false conclusion in the same function, switched the paired interval to the t
+interval his `ladder_report.py` uses, and added a power and multiplicity analysis for the report (sections 1.5 and 7.5).
+
 *This file is updated after every set. See the update log at the end.*
 
 ---
@@ -64,6 +69,18 @@ calls back to the default). His note on my `test_analysis.py` flakiness was corr
   marks the limit, and the T+1 convention already supplies the state to bootstrap from.
 - **`gt_coalitions` is observation-like (his §2.2).** The right moment for a contract change is before any run exists.
   The oracle is the ceiling reference and should not be silently wrong on the last step of every episode.
+
+### 1.5 After the N=6 ladder (his latest message)
+
+| Item | My response |
+|---|---|
+| **`env-coalition` (N=6 / M=4 coalition-critical task, 3 commits, unpushed)** | Merge the three new files: they modify nothing existing, so no current number can change. Report the results as a **pilot** in Future Work, not a results table (n = 1, as he says). **But** give the scripted ceilings from `coalition_gate.py` a place in the main text, because the biggest threat to the headline null is "the main task never rewards grouping" (a constant S matches a learned one there). That is a statement about the *task*, and a scripted partition-vs-swarm gap needs no learning to demonstrate. I have not seen the config or the gate output, so this is conditional on the gate showing partition matters. His pushback is welcome: the cost of 5 more seeds is a night, and I would not spend it on a result the plan already treats as exploratory. |
+| **His edit to `aggregate.py`** | Adopted. It fixed the QMIX branch only; the "Full does not learn" branch still used the absolute 0.5, so at N=6 a healthy Full (0.26, above QMIX's 0.23) printed "suspect a bug". Now both use the scale-free threshold. Also: the budget guard now compares full and detached only (a QMIX budget mismatch no longer discards a valid contrast), ceilings are per team size, and the contrast metric is explicit so the ceiling comparison has matching units. |
+| **`make_figures.py --ceiling`** (his open question) | Done: `--ceiling 12=2.88 6=0.75`. The defaults are `KNOWN_CEILINGS` with their provenance (`heuristic_ceiling.py`), because the safe behaviour should be the default; an unlisted team size falls back to the absolute threshold. Also `--paired-ci t|bootstrap`. |
+| **Flaky `test_load_metrics_round_trips...`** | Already fixed in the `test_analysis.py` I sent in the Sync 1 round: `first = tmp_path / "synth_qmix_n12_s0" / "metrics.csv"` instead of the arbitrary `glob` result. His note suggests his repo's copy predates that. |
+| **Still-open 5.1 (own `torch.Generator`) and 5.2 (`delivered_idx`)** | Both shipped and he confirmed they landed. His latest file lists them as open, so it looks like it was cut from the `env-coalition` branch before that merge. |
+| **`delivery_bonus` 5 vs 25** | The repo (code default and both yamls) said 5; every run used 25. Both now say 25. |
+| **t interval vs bootstrap** | `ladder_report.py` uses paired t; my figures used a percentile bootstrap. Now both are t by default. |
 
 ### 1.4 What I need from Abhishek
 
@@ -150,7 +167,7 @@ data, reward, done, info = env.step(actions)      # actions: (E, N) ints in [0, 
 | **Where game logic runs** | VMAS `post_step()`: progress, delivery, respawn | `post_step` runs after physics and before observations are built, so observations never show a stale package after a delivery. |
 | **Delivery** | Package *centre* inside the goal circle (radius 0.15) | Deterministic and easy to test. Slightly stricter than VMAS's box-vs-circle overlap. |
 | **Respawn** | Delivered package jumps to a random valid spot and its velocity, rotation and spin are zeroed. Rejection sampling over 16 candidates: not near the goal, not overlapping other packages. Agents are ignored. | Forces coalitions to re-form inside an episode. If no candidate is valid (rare) it falls back to the first one, which could overlap something. I did not measure how rare. |
-| **Reward** | `shaping_factor * progress toward goal` + `delivery_bonus` per delivery − `collision_penalty` per overlapping agent pair. Defaults are now 100, 5, 0 (stock VMAS constants plus our small bonus; **the bonus is not tuned**). Options in section 3.4. | Progress is re-baselined on respawn, so the teleport does not create a fake reward. The collision term was my own placeholder, cost about 8 per episode, and is now 0. |
+| **Reward** | `shaping_factor * progress toward goal` + `delivery_bonus` per delivery − `collision_penalty` per overlapping agent pair. Defaults are now 100, 25, 0 (stock VMAS shaping and collision, plus a bonus of 25, **the value every grid run used**; the bonus is not tuned). Options in section 3.4. | Progress is re-baselined on respawn, so the teleport does not create a fake reward. The collision term was my own placeholder, cost about 8 per episode, and is now 0. |
 | **Teams** | One goal per episode, random spawn; M = N/3 packages; each package a 0.15 × 0.15 box | Matches the plan. N=24 uses the same constants as N=12 and **has not been separately probed**. |
 
 ### 3.3 Ground-truth labels (what ARI is scored against)
@@ -175,7 +192,7 @@ All options are opt-in and default to the stock behaviour, so existing runs are 
 
 | Option | What it does | Default | Caveat |
 |---|---|---|---|
-| **Stock constants** | `shaping_factor 100`, `collision_penalty 0`, `delivery_bonus 5` | now the code and yaml defaults | The bonus is mine and untuned. |
+| **Stock constants** | `shaping_factor 100`, `collision_penalty 0`, `delivery_bonus 25` | now the code and yaml defaults | Bonus 25 is what every grid run used (the repo said 5 until this round, which would have misstated the runs). Abhishek's reason: delivery must dominate the shaping or agents farm the potential. I have not verified that mechanism; within one push journey a potential cannot be farmed (section 3.4). |
 | **`agent_shaping_factor` (w2)** | Adds `-w2 * sum_i dist(agent_i, hit_i)` to the potential, where `hit_i` is the point behind agent i's nearest package, opposite the goal (`labels.hit_positions`). Pays agents for getting on the correct side of a package. Start near 10 (10% of `shaping_factor`). | 0 (off) | See "judgment calls" below. |
 | **`shaping_gamma`** | `gamma * Phi(s') - Phi(s)` instead of `Phi(s') - Phi(s)`. | 1.0 (stock) | Exact policy invariance needs gamma equal to the learner's. Over one full push journey the discounted shaping is 68.1 under the stock form and 90.6 under the exact form, a 25% gap, so "provably doesn't move" is only approximate for the stock form. The exact form also pays `(1 - gamma) * Phi` per idle step (+3 per step at `Phi = 300`), which changes every logged return. |
 | **Curriculum** | `TransportEnv.set_package_spawn_radius(r)`: reset and respawned packages land within `r` of the goal. `curriculum_fallbacks` counts packages the ring had no room for. | None (arena-wide) | Runtime-only on purpose: call it on the **training** env only. The evaluation env must stay at full difficulty or returns are not comparable. All methods must share the same schedule. |
@@ -364,10 +381,10 @@ Everything made from `--synthetic` carries a SYNTHETIC watermark; those are inve
 | **Score per run** | Mean of the last **5** evaluations (`--last-k`) | The plan says "the last few". 5 of 50+ evaluations is my choice; it is a flag. |
 | **IQM** | Per team size (bootstrap over seeds), plus a pooled panel | The pooled panel min-max normalises scores within each team size, because N=24 returns are on a larger scale. The normalisation range comes from whatever methods are present, so pooled values shift as methods are added; use that panel for ranking, not for absolute numbers. |
 | **CIs** | 95% percentile bootstrap, 2000 resamples (10000 for paired differences). Each method gets its own random stream, so adding a method never changes another method's interval. | Percentile CIs from 5 seeds undercover somewhat (my coverage test needs only 80% hits at nominal 95% for that reason). |
-| **Paired Full - Detached** | Paired on `(n_agents, seed)`, mean difference with a bootstrap CI over seeds, plus per-seed dots and a wins count | With 5 seeds the CI is coarse. A sign test with 5/5 wins gives p = 0.0625, so no two-sided test can reach 0.05; the figure shows the raw dots so a reader can judge. The plan says "do not overclaim". |
+| **Paired Full - Detached** | Paired on `(n_agents, seed)`; default interval is the **paired t interval**, with per-seed dots, a wins count, and `se` and `mde` columns. `method="bootstrap"` and `n_comparisons` (Bonferroni) are options. | Changed from the percentile bootstrap, which undercovers at n = 5 (my own caveat) and **disagreed with `scripts/ladder_report.py`**, which prints t intervals: a report must not show two CIs for one contrast. A sign test with 5/5 wins gives p = 0.0625, so no two-sided test can reach 0.05; the dots let a reader judge. |
 | **Success criterion 1** | Met on a team size if the paired CI lies entirely above 0, for return or packages | A literal reading of the plan. Written to `success_criteria.csv/.md`. |
 | **Saturation flag** | At 50% of training: TD gradient below 0.1 of its peak so far **and** mean max membership at least 0.95. Parameters of `diagnostics_summary`. | **Heuristic thresholds that I picked**, not from the plan. They encode the Section 8 row "TD gradient collapses early and memberships go to 1 early". |
-| **Section 8 reading** | `null_result.md` suggests one of five readings per team size, in this order: environment problem, method bug, Full beats Detached, saturation, healthy null | **A suggestion for a human, not a verdict.** "QMIX learns" means at least 0.5 packages per episode (my threshold). It cannot see ARI between Full's and Detached's groupings (that needs the dumped records), so the healthy-null row says to check that separately. |
+| **Section 8 reading** | `null_result.md` suggests one of five readings per team size, in this order: environment problem, method bug, Full beats Detached, saturation, healthy null | **A suggestion for a human, not a verdict.** "Learns" is `min_delivered_frac` (0.25) times a **per-team-size scripted ceiling** (`KNOWN_CEILINGS`: 6 -> 0.75, 12 -> 2.88, from `heuristic_ceiling.py`), applied to both the QMIX check and the Full check. A team size with no known ceiling falls back to the absolute 0.5. The contrast is refused when full and detached had different budgets (Abhishek's `budget_skew`). It cannot see ARI between Full's and Detached's groupings (that needs the dumped records), so the healthy-null row says to check that separately. |
 | **Overhead** | Per run: last `wall_clock_s` / last `env_step`; median over seeds; ratio to QMIX at the same team size | Valid only within one machine, and only if `wall_clock_s` is cumulative training time (confirmed, section 1.1, #12). |
 | **Plot plumbing** | `matplotlib.figure.Figure` directly, no pyplot | No global backend state, so it works headless and in tests. |
 
@@ -390,6 +407,38 @@ seeds; one row per evaluation; empty cells for metrics a method cannot report (Q
 - **Only PNG output was exercised** (`--fmt pdf/svg` are untested).
 
 ---
+
+### 7.5 For the report: what the intervals do and do not support
+
+These come from recomputing Abhishek's reported 5-seed paired t intervals; they are statistical limits of the design, not
+disagreements with his numbers.
+
+**Multiplicity.** `ladder_report.py` prints 11 contrasts per snapshot, each at an uncorrected 95%. Only the Full-vs-Detached
+contrast was a pre-specified primary criterion; the rest are exploratory. Widening every interval to a Bonferroni level over 11
+contrasts (t = 5.75 instead of 2.78 at df = 4):
+
+| contrast (2M, n = 5) | reported 95% CI | Bonferroni CI |
+|---|---|---|
+| qmix - vdn | [+0.045, +0.345] | [-0.115, +0.505], no longer excludes 0 |
+| random_s - qmix | [+0.248, +0.587] | [+0.066, +0.768], **still excludes 0** |
+| uniform_s - qmix | [+0.136, +0.549] | [-0.084, +0.770], no longer excludes 0 |
+| soft - hard | [+0.012, +0.348] | [-0.168, +0.528], no longer excludes 0 |
+
+So of the "robust" findings only the random-S gain over flat QMIX is robust to the number of looks. Bonferroni is conservative,
+so the honest wording is "exploratory, not corrected for multiple comparisons".
+
+**Power.** The Full-vs-Detached interval at 2M is +0.018 [-0.384, +0.419]. Its half-width is 0.40 packages per episode, **54% of the
+N=6 scripted ceiling** (0.75). The standard error is 0.145, so the minimum effect detectable at 80% power is about **0.54
+packages per episode, 72% of the ceiling**. Five seeds can therefore only detect very large effects.
+
+- "Null" is the right word for Full vs Detached; "irrelevant" (membership content) and "falsified" (softness) are too strong. A
+  CI of +-0.35 around 0 cannot exclude effects of 40% of the ceiling.
+- A defensible sentence: "we found no effect of the TD gradient on grouping and could not have detected one smaller than about
+  half a package per episode."
+- "The architecture works and the hypothesis doesn't" is supported only in its first half (the random-S gain). The second half is
+  "not supported at this power".
+- The null reading in `null_result.md` now appends an UNDERPOWERED note whenever the CI half-width exceeds 25% of the ceiling
+  (it needs the contrast on `packages_delivered` to compare like with like units).
 
 ## 8. What is verified and what is not
 
@@ -497,3 +546,8 @@ Use `python -m pytest`, not bare `pytest`. On my machine bare `pytest` resolved 
   "friction off" rows for that, and rewrote both env yamls. Dropped my scripted baseline in favour of
   `heuristic_ceiling.py`. Abhishek's reconstructed `transport_n12.yaml` matched mine on every substantive constant. These changes passed on my M1
   (full suite 264 passed, 1 skipped).
+- **Post-ladder:** adopted and extended his `aggregate.py` change (scale-free per-size ceilings on both learning checks, pair-only
+  budget guard, explicit contrast metric, UNDERPOWERED note); paired intervals now default to the t interval to match
+  `ladder_report.py`, with `se`, `mde` and Bonferroni (`n_comparisons`); `make_figures.py --ceiling` and `--paired-ci`; `uniform_s`
+  added to the plots; `delivery_bonus` aligned to 25 in code and yamls; new `tests/test_null_result.py` (22 tests); added
+  sections 1.5 and 7.5 (multiplicity and power for the report).

@@ -101,7 +101,7 @@ def _make_scenario_class():
             self.agent_radius = kwargs.pop("agent_radius", 0.03)
             self.goal_radius = kwargs.pop("goal_radius", 0.15)
             self.shaping_factor = kwargs.pop("shaping_factor", 100.0)
-            self.delivery_bonus = kwargs.pop("delivery_bonus", 5.0)
+            self.delivery_bonus = kwargs.pop("delivery_bonus", 25.0)
             self.collision_penalty = kwargs.pop("collision_penalty", 0.0)
             self.contact_threshold = kwargs.pop("contact_threshold", 0.02)
             # Coulomb-style kinetic friction on packages (VMAS ``linear_friction``,

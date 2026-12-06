@@ -13,10 +13,12 @@ Conventions (EXPERIMENT_PLAN.md Sections 4 to 8):
 * **Stratified bootstrap**: each stratum (team size) is resampled on its own,
   with replacement, then the strata are pooled and the statistic recomputed;
   percentile CI. With one stratum this is a plain bootstrap over seeds.
-* **Paired differences** (Full minus Detached): pair by ``(n_agents, seed)`` and
-  bootstrap the mean difference over the pairs. With 5 seeds a percentile CI is
-  coarse and anti-conservative; read it next to ``wins`` and the per-seed dots,
-  and do not overclaim (the plan says the same).
+* **Paired differences** (Full minus Detached): pair by ``(n_agents, seed)``. The default
+  interval is the paired **t interval** (``scripts/ladder_report.py`` prints the same one, so a
+  report never shows two different CIs for one contrast); a percentile bootstrap is available
+  as ``method="bootstrap"`` but undercovers at n = 5. Read the interval next to ``wins`` and the
+  per-seed dots, and next to ``mde``: with 5 seeds only large effects are detectable.
+  ``n_comparisons`` applies a Bonferroni correction when many contrasts are reported.
 * Trainer-side machine-dependent numbers (``wall_clock_s``) are only comparable
   between runs from the same machine; filter before calling :func:`overhead_table`.
 """
@@ -41,6 +43,8 @@ __all__ = [
     "iqm_table",
     "paired_seed_diffs",
     "paired_differences",
+    "KNOWN_CEILINGS",
+    "budget_skew",
     "full_beats_detached",
     "scaling_gap",
     "learning_curve",
@@ -226,6 +230,27 @@ def iqm_table(
 
 # -- paired differences ------------------------------------------------------------
 
+#: Packages delivered per episode by the scripted dribble policy (``scripts/heuristic_ceiling.py``,
+#: config B physics, delivery bonus 25). A reference point, not a hard cap. Team sizes not listed
+#: fall back to the absolute ``min_delivered`` threshold in :func:`null_result_table`.
+KNOWN_CEILINGS: dict[int, float] = {6: 0.75, 12: 2.88}
+
+_T975 = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160,
+         2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056,
+         2.052, 2.048, 2.045, 2.042]  # t(0.975, df) for df = 1..30
+
+
+def _t_ppf(p: float, df: int) -> float:
+    """Student-t quantile. scipy when importable; otherwise the 97.5% table (df <= 30) only."""
+    try:
+        from scipy import stats
+
+        return float(stats.t.ppf(p, df))
+    except ImportError:
+        if abs(p - 0.975) < 1e-12 and 1 <= df <= 30:
+            return _T975[df - 1]
+        raise ContractError("scipy is needed for t quantiles other than 97.5% with df <= 30") from None
+
 
 def paired_seed_diffs(final: pd.DataFrame, a: str = "full", b: str = "detached") -> pd.DataFrame:
     """Per-seed score differences ``a - b``, paired on ``(n_agents, seed)``."""
@@ -241,24 +266,52 @@ def paired_differences(
     a: str = "full",
     b: str = "detached",
     *,
+    method: str = "t",
     reps: int = 10_000,
     seed: int = 0,
     ci: float = 0.95,
+    n_comparisons: int = 1,
+    power: float = 0.8,
 ) -> pd.DataFrame:
-    """Mean paired difference ``a - b`` per team size with a bootstrap CI over seeds."""
-    cols = ["n_agents", "n_pairs", "mean_diff", "ci_low", "ci_high", "wins", "excludes_zero"]
+    """Mean paired difference ``a - b`` per team size with a CI over seeds.
+
+    ``method="t"`` (default): paired t interval, ``mean +- t * sd / sqrt(n)``. ``"bootstrap"``:
+    percentile bootstrap over seeds. ``n_comparisons`` > 1 divides the error rate by that many
+    (Bonferroni) for use when many contrasts are read from the same data.
+
+    Columns: ``se`` is the standard error of the mean difference and ``mde`` the minimum
+    detectable effect at ``power`` (two-sided, at the interval's level): effects smaller than
+    ``mde`` are not reliably detectable with this many seeds, so a CI that includes 0 does not
+    show there is no effect. ``mde`` is NaN without scipy.
+    """
+    if method not in ("t", "bootstrap"):
+        raise ContractError(f"method must be 't' or 'bootstrap', got {method!r}")
+    if n_comparisons < 1:
+        raise ContractError("n_comparisons must be >= 1")
+    cols = ["n_agents", "n_pairs", "mean_diff", "ci_low", "ci_high", "wins", "excludes_zero", "se", "mde"]
+    alpha = (1.0 - ci) / n_comparisons
     rows = []
     for n, g in paired_seed_diffs(final, a, b).groupby("n_agents"):
         d = g["diff"].to_numpy(float)
-        if len(d) >= 2:
-            rng = _rng(seed, f"paired-{a}-{b}-{n}")
-            means = d[rng.integers(0, len(d), size=(reps, len(d)))].mean(axis=1)
-            q = 100.0 * (1.0 - ci) / 2.0
-            lo, hi = (float(v) for v in np.percentile(means, [q, 100.0 - q]))
-        else:
+        k = len(d)
+        se = float(d.std(ddof=1) / np.sqrt(k)) if k >= 2 else float("nan")
+        mde = float("nan")
+        if k < 2:
             lo = hi = float("nan")
-        rows.append([int(n), int(len(d)), float(d.mean()), lo, hi, int((d > 0).sum()),
-                     bool(lo > 0 or hi < 0)])
+        elif method == "t":
+            crit = _t_ppf(1.0 - alpha / 2.0, k - 1)
+            lo, hi = float(d.mean() - crit * se), float(d.mean() + crit * se)
+        else:
+            rng = _rng(seed, f"paired-{a}-{b}-{n}")
+            means = d[rng.integers(0, k, size=(reps, k))].mean(axis=1)
+            lo, hi = (float(v) for v in np.percentile(means, [100 * alpha / 2.0, 100 * (1 - alpha / 2.0)]))
+        if k >= 2:
+            try:
+                mde = float((_t_ppf(1.0 - alpha / 2.0, k - 1) + _t_ppf(power, k - 1)) * se)
+            except ImportError:
+                pass
+        rows.append([int(n), int(k), float(d.mean()), lo, hi, int((d > 0).sum()),
+                     bool(lo > 0 or hi < 0), se, mde])
     return pd.DataFrame(rows, columns=cols)
 
 
@@ -449,16 +502,26 @@ def budget_skew(df: pd.DataFrame, algos: "list[str]", n_agents: int, tol: float 
     return (max(last) - min(last)) / max(last)
 
 
+def _ceiling_for(n: int, ceiling: "float | dict[int, float] | None") -> "float | None":
+    if ceiling is None:
+        return None
+    if isinstance(ceiling, dict):
+        return ceiling.get(int(n))
+    return float(ceiling)
+
+
 def null_result_table(
     df: pd.DataFrame,
     *,
     last_k: int = 5,
     min_delivered: float = 0.5,
-    ceiling: "float | None" = None,
+    ceiling: "float | dict[int, float] | None" = None,
     min_delivered_frac: float = 0.25,
     budget_tol: float = 0.05,
     reps: int = 10_000,
     seed: int = 0,
+    method: str = "t",
+    metric: str = "return_mean",
 ) -> pd.DataFrame:
     """Suggested reading of Full vs Detached per team size (Section 8 of the plan).
 
@@ -466,22 +529,31 @@ def null_result_table(
     see the Section 8 row "groupings nearly identical (ARI between Full's and
     Detached's groupings ~ 1)", which needs the dumped evaluation records, so that
     case is reported as "diagnostics healthy, check grouping similarity".
-    ``min_delivered`` is the "QMIX learns" threshold on packages delivered per episode.
-    It is an ABSOLUTE package count and therefore only valid at the team size it was
-    tuned for (0.5 suits N=12/M=4, whose scripted ceiling is 2.88). At N=6 the ceiling
-    is 0.75, so a QMIX scoring 0.225 -- 30% of what a competent scripted policy
-    manages, and significantly above VDN -- was being reported as "does not learn".
-    Pass ``ceiling`` to use the scale-free test instead: the threshold becomes
-    ``min_delivered_frac * ceiling``.
 
-    Contrasts are also refused when the arms trained for materially different budgets
-    (see ``budget_skew``), because such a comparison measures compute, not method.
+    "Learns" thresholds. ``min_delivered`` is an ABSOLUTE package count, valid only at the team
+    size it was tuned for (0.5 suits N=12/M=4, scripted ceiling 2.88). At N=6 the ceiling is 0.75,
+    so a QMIX at 0.225, 30% of a competent scripted policy and significantly above VDN, was
+    reported as "does not learn". Pass ``ceiling`` (one float, or ``{team size: ceiling}``, see
+    ``KNOWN_CEILINGS``) for the scale-free test ``min_delivered_frac * ceiling``. The SAME
+    threshold is used for the QMIX check and the Full check; team sizes without a known ceiling
+    fall back to ``min_delivered``.
+
+    Budgets. A contrast between arms trained for different numbers of steps measures compute, not
+    method (see ``budget_skew``), so the Full-vs-Detached row is refused when those two differ by
+    more than ``budget_tol``. QMIX's budget only matters for the "QMIX learns" check, so a QMIX
+    that fails with a different budget is reported as inconclusive rather than as an environment problem.
+
+    ``metric`` is what the Full-vs-Detached contrast is computed on (``"return_mean"`` or
+    ``"packages_delivered"``). When it is ``"packages_delivered"`` and a ceiling is known, the
+    healthy-null reading also states how wide the interval is relative to that ceiling (the two
+    are in the same units), because a CI that includes 0 and is half the ceiling wide cannot rule
+    out a large effect. With ``"return_mean"`` that comparison would mix units and is left empty.
     """
     cols = ["n_agents", "mean_diff", "ci_low", "ci_high", "qmix_delivered", "full_delivered",
-            "saturation_runs", "reading"]
-    ret = final_scores(df, "return_mean", last_k)
+            "saturation_runs", "reading", "ceiling", "ci_halfwidth_vs_ceiling"]
+    contrast = final_scores(df, metric, last_k)
     pk = final_scores(df, "packages_delivered", last_k)
-    paired = paired_differences(ret, "full", "detached", reps=reps, seed=seed)
+    paired = paired_differences(contrast, "full", "detached", reps=reps, seed=seed, method=method)
     diag = diagnostics_summary(df, "full")
     rows = []
     for _, r in paired.iterrows():
@@ -491,17 +563,22 @@ def null_result_table(
         qmix_d = float(qm.mean()) if len(qm) else float("nan")
         full_d = float(fu.mean()) if len(fu) else float("nan")
         d = diag[diag["n_agents"] == n]
-        sat = int(d["saturation_suspected"].sum()) if len(d) else 0
-        sat_frac = sat / len(d) if len(d) else 0.0
-        thresh = min_delivered_frac * ceiling if ceiling is not None else min_delivered
-        skew = budget_skew(df, ["full", "detached", "qmix"], n, budget_tol)
-        if skew > budget_tol:
-            reading = (f"UNEQUAL BUDGETS ({skew:.0%} spread in final env_step): this row compares "
-                       "arms with different amounts of training. Re-run the arms to a common "
-                       "step count before reading the CI.")
+        sat_frac = float(d["saturation_suspected"].sum()) / len(d) if len(d) else 0.0
+        c = _ceiling_for(n, ceiling)
+        thresh = min_delivered_frac * c if c is not None else min_delivered
+        pair_skew = budget_skew(df, ["full", "detached"], n, budget_tol)
+        qmix_skew = budget_skew(df, ["full", "qmix"], n, budget_tol)
+        half = (r["ci_high"] - r["ci_low"]) / 2.0
+        rel = half / c if (c is not None and metric == "packages_delivered" and np.isfinite(half)) else float("nan")
+        if pair_skew > budget_tol:
+            reading = (f"UNEQUAL BUDGETS ({pair_skew:.0%} spread in final env_step between full and detached): "
+                       "this row compares arms with different amounts of training. Re-run the arms to a "
+                       "common step count before reading the CI.")
         elif np.isnan(qmix_d) or qmix_d < thresh:
-            reading = "Environment problem: QMIX does not learn. Tune physics, shaping or curriculum."
-        elif full_d < min_delivered:
+            reading = ("Inconclusive: QMIX is below the learning threshold but was trained for a different "
+                       "budget than full. Compare at a common step count." if qmix_skew > budget_tol
+                       else "Environment problem: QMIX does not learn. Tune physics, shaping or curriculum.")
+        elif full_d < thresh:
             reading = "QMIX learns but Full does not: suspect a method/implementation bug. Run the unit tests and check gradients."
         elif r["ci_low"] > 0:
             reading = "Full beats Detached (primary criterion met on this team size)."
@@ -509,7 +586,12 @@ def null_result_table(
             reading = "Training failure suspected: saturation. Raise T, lower beta_sharp, sharpen later, rerun."
         else:
             reading = "No detectable difference with healthy diagnostics: a reportable null. Check Full/Detached grouping similarity before concluding."
-        rows.append([n, r["mean_diff"], r["ci_low"], r["ci_high"], qmix_d, full_d, sat, reading])
+            if np.isfinite(rel) and rel > 0.25:
+                reading += (f" UNDERPOWERED: the CI half-width is {rel:.0%} of the scripted ceiling, so effects "
+                            "of that size cannot be ruled out.")
+        rows.append([n, r["mean_diff"], r["ci_low"], r["ci_high"], qmix_d, full_d,
+                     int(d["saturation_suspected"].sum()) if len(d) else 0, reading,
+                     c if c is not None else float("nan"), rel])
     return pd.DataFrame(rows, columns=cols)
 
 
