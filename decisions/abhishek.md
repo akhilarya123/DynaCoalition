@@ -1800,3 +1800,60 @@ RTX 3070 Ti. VMAS is built for GPU-batched physics and 64 envs on CPU is far bel
 point. `scripts/train.py` already takes `--device` and `get_device("auto")` would select CUDA,
 so the only missing piece is the CUDA torch build. Before v5 training, this is worth measuring:
 install, then re-run a known v2 config and confirm the curve matches before trusting anything.
+
+### 3.30 The GPU does not help: this workload is kernel-launch-bound, not compute-bound
+
+The README has always said "CUDA on the GPU laptop" and `src/dc/device.py` was written to
+select it (`get_device("auto")` -> cuda -> mps -> cpu). Nobody had ever measured it. Every run
+in this project to date is CPU, on a machine with an idle RTX 3070 Ti. Measured now, and the
+answer is that the GPU is SLOWER. Recording it so the experiment is not repeated.
+
+**Setup.** A separate `.venv-cuda` (the live venv was left alone on purpose: three jobs were in
+flight, and swapping torch files under a running process can kill it at the next lazy import).
+Version matched exactly to remove the obvious confound -- `torch 2.15.0+cu132` on the GPU
+against `2.15.0+cpu` on the CPU, so device is the only variable. Note the README's install line
+is STALE: `--index-url .../cu121` tops out at torch 2.5.1, ten minor versions behind what we
+run. PyPI's default linux wheel is CUDA-enabled and gives the matching 2.15.0.
+
+**Measured, qmix on v2, identical config:**
+
+| device | num_envs | throughput | GPU util | VRAM |
+|---|---|---|---|---|
+| CPU (real completed run, probe_v3/qmix) | 64 | **888k steps/hr** | - | - |
+| CUDA | 64 | 630k steps/hr | 15% | 1189 MiB |
+| CUDA | 256 | 807k steps/hr | 13-17% | 1306 MiB |
+
+The 1024 point was abandoned (see the buffer note below, which makes it useless anyway).
+
+**Diagnosis.** Utilisation is pinned at ~15% and VRAM is flat regardless of batch size, and 4x
+the environments bought only 1.28x throughput. That combination means the cost is per-KERNEL-
+LAUNCH, not per-FLOP. An episode steps VMAS 400 times sequentially and each step issues a swarm
+of tiny kernels; the NUMBER of launches is independent of `num_envs`, so widening the batch does
+not touch the thing being paid for. We spend microseconds of launch latency on nanoseconds of
+arithmetic, 400 times an episode. The device is idle ~85% of the time waiting for work.
+
+> **Rule.** Do not reach for the GPU on this workload. Making it win is not a config change --
+> it needs CUDA graphs, `torch.compile`, or a reduction in VMAS's per-step kernel count. The
+> payoff is uncertain and the engineering is real.
+
+**Scaling num_envs is not free anyway, for two reasons found while checking this.**
+
+1. **Gradient steps are SAFE.** `updates_for` (loop.py:286) expresses updates as a rate per 1000
+   env steps, not once per round, explicitly "so the update-to-data ratio does not silently
+   change with `num_envs`". A 4M-step budget is 16,000 updates at any env count.
+2. **The replay buffer is NOT.** `EpisodeReplay` capacity is 1000 EPISODES (base.yaml). At 64
+   envs a rollout adds 64 episodes, so the buffer holds ~15 rollouts of history. At 1024 envs a
+   single rollout nearly fills it and the second evicts everything prior -- the buffer
+   degenerates to "the last rollout" and QMIX goes nearly on-policy. That is an algorithm
+   change, not a speedup. Scaling `buffer_episodes` in step (1000 -> 16000) costs multiple GB
+   (the code notes ~380 MB per 1000 episodes at N=12) on an 11 GB machine.
+3. **Curve resolution collapses.** Eval fires between rounds. At 1024 envs a round is 409,600
+   env steps, so a 4M run yields ~10 eval points instead of ~80. Every call made today --
+   "v3 took off at 1.5M", "v4 is declining" -- depended on the fine-grained curves.
+
+**Where the throughput actually is.** The machine runs four arms concurrently at 888k steps/hr
+each: ~3.5M steps/hr AGGREGATE, higher than any single GPU configuration measured. The
+unmeasured lever is the thread split -- all runs use `OMP_NUM_THREADS=4`, and nobody has checked
+whether 2 threads x 8 arms beats 4 threads x 4 arms in aggregate. That needs no code change and
+no re-baselining (`num_envs` stays 64, so every existing result stays comparable), and it is a
+~15 minute test. Do that before any further infrastructure work.
