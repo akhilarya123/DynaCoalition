@@ -1105,6 +1105,78 @@ the kwarg was not reaching VMAS or the sweep was misread; the code was reverted,
 it from here. **A speed cap is the one physics route to a non-monotone payoff, and our negative
 result on it should not be trusted without a re-test.**
 
+### 3.22 package_max_speed WAS a bug, and the task-design search is exhausted
+
+**`package_max_speed` works; 3.15's dead end was wrong.** Re-added it (VMAS `Landmark` takes
+`max_speed`) and it caps exactly: cap 0.15 -> peak 0.1500, cap 0.10 -> peak 0.1000. It also does
+what it was supposed to do -- time to deliver by crew size goes flat:
+
+| crew | uncapped | cap 0.10 |
+|---|---|---|
+| 2 | 107 | 117 |
+| 3 | 83 | 114 |
+| 6 | 44 | **109** |
+| 12 | 39 | **113** |
+
+Surplus pushers are wasted from k=2 on. That is SMAC's overkill, reconstructed. 3.15 reported this
+knob as inert because it justified the cap range with a *mean* speed of 0.08; peaks run to 0.45, so
+the caps it tried were in the wrong regime.
+
+**But the cap does not buy coalitions, because a lone agent still delivers (3.21).** With t(k) flat
+above k=2, throughput `floor(N/k)/t(k)` is maximised at **k=1** under every cap tested. Two things
+are needed and only one is solved:
+
+* (a) k < k_min must FAIL -- not solved by force, since the threshold does not hold
+* (b) k > k_min must buy nothing -- **solved by the cap**
+
+**(a) via mass, and the two mechanisms turn out to conflict.** A heavier package does create a
+floor, but through the *deadline* rather than through force: at mass 8.0 a lone agent never finishes
+inside 400 steps, while two deliver in 263. Combine that with a cap, though, and the cap stops
+binding -- heavy packages never get fast enough to reach it. **Mass creates the floor but leaves
+over-assignment rewarded; the cap punishes over-assignment only where k=1 already works.** To get
+both, the cap has to sit near the speed `k_min` itself achieves -- about 0.005/step at mass 8, some
+20x below anything 3.15 tried.
+
+**And the headline number did not survive contact with a real episode. I predicted 1.88x and
+measured 1.19x.** The idealised throughput calculation put one package 1.0 units from the goal with
+agents already adjacent. Real episodes pay for travel, for re-forming crews after respawn, and for
+packages scattered across the arena:
+
+| setting | partition | swarm | dribble | vs swarm | vs greedy |
+|---|---|---|---|---|---|
+| **current (mass 3, T=200)** | **2.18** | 1.74 | 1.84 | **1.25x** | 1.18x |
+| mass 8, T=400, crew 2 | 2.02 | 1.70 | 1.59 | 1.19x | **1.27x** |
+| mass 8, T=400, crew 3 | 1.95 | 1.70 | 1.59 | 1.15x | 1.23x |
+| mass 8, T=200, crew 2 | 0.76 | 0.90 | 0.58 | **0.84x** | 1.31x |
+| mass 12, T=400, crew 2 | 1.30 | 1.28 | 1.05 | 1.02x | 1.24x |
+
+**The current task is still the best one we have against swarming.** Heavy packages trade a little
+of that for a slightly better margin over *greedy* play, and they cost deliveries everywhere
+(2.18 -> 2.02 -> 1.30), which means sparser reward -- exactly the trade that made N=12 unlearnable
+in 3.10.
+
+**A gate bug worth recording, because it is the same error twice.** Every heavy row first came back
+with `partition == swarm` to three decimals. The gate derived crew size from `k*u > friction*mass`,
+which gives 4 at mass 8, so `floor(6/4) = 1 crew` -- and one crew of everyone IS swarming. The gate
+was still trusting the threshold 3.21 had just disproved. Fixed with an explicit `--crew` override
+and a docstring saying why the derived value cannot be trusted.
+
+**Where this leaves task design.** Four levers tried, all measured rather than argued:
+
+| lever | result |
+|---|---|
+| heterogeneous mass / strength (3.20) | no effect; over-assigning is free |
+| episode limit (3.21) | monotone, saturates at 1.26x by T=200 -- **shorter helps swarming** |
+| speed cap (here) | works, but only where coalitions are not needed |
+| package mass (here) | 1.19x measured against a predicted 1.88x, and costs deliveries |
+
+**I am calling the task-design search done.** Nothing found beats the environment we already have,
+the remaining untested lever (N=12/M=6, predicted ~1.4x from the sqrt(N) scaling in 3.21) carries
+the known 3.10 learnability risk, and the deadline is 11 Dec with the report not started. The
+honest framing for the report is that **this project measured why coalition structure fails to
+matter in a cooperative-transport task, and bounded how much task design can change that** -- which
+is a stronger contribution than a tuned win would have been.
+
 ## 4. What I changed in your files
 
 Six edits, all minimal. Flagging each so nothing is a surprise:
@@ -1284,3 +1356,8 @@ numpy 2.5.5 — a newer stack than you tested on):
   favour *swarming*, not coalitions; derived that the coordination advantage scales as sqrt(N); and
   identified SMAC's **overkill** as the non-monotone primitive our physics lacks. Flagged the
   `package_max_speed` negative result as untrustworthy.
+- **max_speed retest and the end of the task search (3.22):** `package_max_speed` works and 3.15's
+  dead end was a bad cap range; it flattens t(k) from k=2 on, which is the overkill analogue. It
+  still does not buy coalitions, because a lone agent delivers, and the mass that fixes that stops
+  the cap binding. Heavy packages measured 1.19x against a predicted 1.88x. Four levers tried,
+  none beats the current environment. Task-design search closed.
