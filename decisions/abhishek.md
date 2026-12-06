@@ -975,6 +975,70 @@ One positive that survives every control, one pre-registered null that replicate
 task built to favour it, and one exploratory hypothesis that the project generated and then
 falsified itself.
 
+### 3.21 The crew-size curve, what the episode limit really does, and the primitive we lack
+
+Measured directly (`scratchpad/crewcurve.py`): steps for k agents to dribble one package 1.0 units
+to the goal, closed-loop so they keep contact. Delivery triggers respawn, so the delivery counter
+is the stopping signal, not distance.
+
+| k | net force | steps | peak speed |
+|---|---|---|---|
+| **1** | **-0.79** | **201** | 0.111 |
+| 2 | 1.21 | 107 | 0.133 |
+| 3 | 3.21 | 83 | 0.288 |
+| 4 | 5.21 | 62 | 0.266 |
+| 6 | 9.21 | 44 | 0.393 |
+| 12 | 21.21 | 39 | 0.449 |
+
+**The k=1 row invalidates the premise the coalition task was built on.** Net force is *negative* --
+below the friction threshold -- and the package still arrives. Coalitions were never physically
+required by this environment, only faster (2 agents are 1.9x quicker than 1, not infinitely). 3.15
+is corrected accordingly.
+
+**What the episode limit does, measured, 128 episodes, homogeneous M=4:**
+
+| episode limit | partition | swarm | dribble | partition / swarm |
+|---|---|---|---|---|
+| 100 | 0.84 | **0.94** | 0.67 | **0.89 (swarm wins)** |
+| 130 | 1.23 | 1.19 | 1.08 | 1.03 |
+| 150 | 1.51 | 1.36 | 1.27 | 1.11 |
+| 200 | 2.18 | 1.74 | 1.84 | 1.25 |
+| 300 | **3.08** | 2.44 | 2.69 | **1.26** |
+
+**A tighter deadline helps swarming, not coalitions** -- the opposite of the natural intuition.
+Parallelism is a *throughput* advantage and it has to compound to pay, so it needs a LONG horizon;
+a short deadline rewards getting one package in as fast as possible, which is exactly what swarming
+does. The advantage saturates around 1.26x by T=200, so our T=200 is already near the best this
+lever gives, and T=100 (the original fast config) was actively inverting the result.
+
+Throughput makes this exact: with crew size k you run `floor(N/k)` crews, so
+`throughput(k) = floor(N/k) / t(k)`. Partition beats swarm iff the speedup from piling on is
+smaller than the parallelism you gave up -- `t(k)/t(N) < N/k`. Since force adds linearly against a
+fixed friction subtraction, `t ~ 1/sqrt(k)`, so the swarm speedup grows as `sqrt(N)` while
+parallelism grows as `N`: **the coordination advantage scales as sqrt(N)**. That predicts a bigger
+effect at N=12 than at N=6 -- the one scaling lever left that is grounded rather than hopeful.
+
+**What the MARL literature uses instead, and the primitive we are missing.** SMAC is the standard
+venue for this family (ROMA, RODE, LDSA, GoMARL all benchmark there). The mechanism that makes
+grouping *necessary* in SMAC is **overkill**: damage dealt beyond what a kill requires is thrown
+away. So group size has a genuine optimum -- too few agents kill too slowly, **too many waste
+damage**. BiCNet names its grouping design as the reason it learns "focus fire without overkill",
+with different groups assigned to different enemies.
+
+That is precisely the primitive our task lacks, and it is the same conclusion 3.20 reached from the
+other direction: **in our physics, over-assigning is free, so the payoff in group size is monotone
+and only its minimum matters.** SMAC's payoff is non-monotone. No amount of mass, strength, packing
+or deadline tuning creates a non-monotone payoff -- it needs a mechanism that *discards* surplus
+contribution. `collision_penalty` is the only thing we have that does this, and it is a reward
+term rather than physics.
+
+**One loose end, flagged honestly.** 3.15 recorded `package_max_speed` as doing nothing because
+"packages move at ~0.08 and useful caps sit far above". The table above shows that was a *mean*,
+and peak speeds run to 0.45. A cap at 0.12 should therefore have bitten hard for k >= 3. Either
+the kwarg was not reaching VMAS or the sweep was misread; the code was reverted, so I cannot settle
+it from here. **A speed cap is the one physics route to a non-monotone payoff, and our negative
+result on it should not be trusted without a re-test.**
+
 ## 4. What I changed in your files
 
 Six edits, all minimal. Flagging each so nothing is a surprise:
@@ -1149,4 +1213,8 @@ numpy 2.5.5 — a newer stack than you tested on):
   reader could open. Akhil spotted the gap in the numbering. The two sections are now on `main`;
   the **code stays on the branch** pending a decision, and the box under 3.15 lists exactly what
   that branch contains and how to read it without checking it out.
-
+- **Crew curve and the episode-limit sweep (3.21):** measured t(k) and found k=1 delivers, which
+  invalidates the force threshold the coalition task was built on; measured that shorter deadlines
+  favour *swarming*, not coalitions; derived that the coordination advantage scales as sqrt(N); and
+  identified SMAC's **overkill** as the non-monotone primitive our physics lacks. Flagged the
+  `package_max_speed` negative result as untrustworthy.
