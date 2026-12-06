@@ -975,6 +975,72 @@ One positive that survives every control, one pre-registered null that replicate
 task built to favour it, and one exploratory hypothesis that the project generated and then
 falsified itself.
 
+### 3.20 Heterogeneity does NOT make membership content matter; the collision tax works
+
+> **Code on the branch, not `main`.** The per-package `package_mass` and per-agent
+> `agent_u_multiplier` knobs and the rewritten `coalition_gate.py` live on `env-coalition`
+> with the rest of the env work; see the box under 3.15. Both knobs accept a scalar, so no
+> existing config or caller changes behaviour. 287 tests pass there.
+
+3.15 fixed one symmetry (M=2 -> M=4 made coalitions necessary). A second one survived it, and it
+is the one that bites: **every package has the same mass and every agent the same strength**, so
+any balanced split is as good as any other and the grouping `{1,2}|{3,4}` is isomorphic to
+`{1,3}|{2,4}`. A membership matrix then only ever needs to encode "make three groups of two" --
+never *who with whom* -- which is most of the way to what a constant matrix already gives for free.
+That is a candidate explanation for the whole 3.17 result, and it is cheap to test.
+
+Two knobs added to `transport.py`, each accepting a scalar (existing behaviour, existing configs
+and callers untouched) or a per-element sequence: per-package `package_mass`, and per-agent
+`agent_u_multiplier`. 11 tests in `tests/test_heterogeneous.py`, including one that checks the mass
+knob bites in simulation rather than only on the `Landmark` object. 287 pass.
+
+`coalition_gate.py` was rewritten around the sharper question -- **does the RIGHT coalition beat
+ANY coalition?** -- with a mass- and strength-aware `assign` policy scored against the blind
+balanced `partition`. 128 episodes (32 was pure noise: it put the 3.15 homogeneous baseline at
+1.81/1.66 where 128 episodes reproduces the recorded 2.18/1.74).
+
+| setting | assign | partition | swarm | dribble | **assign − partition** |
+|---|---|---|---|---|---|
+| homogeneous (3.15 baseline) | 2.18 | 2.18 | 1.74 | 1.84 | **0.00** |
+| heterogeneous packages (2/3/4/5) | 1.75 | 1.75 | 1.52 | 1.60 | **0.00** |
+| + heterogeneous agents (1,1,1/3,3,3) | 1.51 | 1.58 | 1.65 | 1.66 | **−0.07** |
+| extreme (0.5x3, 4x3; mass 3,3,3,8) | 1.40 | 1.58 | 1.73 | 1.38 | **−0.18** (return +6.2) |
+
+**The answer is no, and the reason is structural.** In this physics **over-assigning is free**:
+force adds linearly against a fixed friction subtraction, so an extra agent on a package always
+helps and never hurts. The only way a coalition can be "wrong" is by being too *small*, and with
+respawn plus 200-step episodes the team simply recovers. There is no such thing as a
+wrong-but-feasible coalition here, so there is nothing for membership content to encode.
+Note the third and fourth rows: once agents differ, **swarm becomes competitive again** (1.65,
+1.73), because pooling all strength clears any threshold.
+
+**This closes off the direction rather than opening it.** Making content matter needs a physics in
+which *too many agents on one package is actively harmful*. Friction cannot express that, and
+3.15 already showed `package_max_speed` does nothing. Heterogeneity was the best remaining idea and
+it fails on a scripted test, which is exactly what the gate is for: **this cost an hour instead of
+a night.**
+
+**The one lever that did work: `collision_penalty`.** It is a reward term, so it cannot move
+delivery counts -- but it taxes crowding, and it taxes swarming two to four times harder than
+partitioning:
+
+| setting | swarm return 0 -> 0.25 | partition return 0 -> 0.25 |
+|---|---|---|
+| heterogeneous packages | 131.8 -> **39.9** (−92) | 228.1 -> 199.4 (−29) |
+| + heterogeneous agents | 152.6 -> **87.0** (−66) | 254.8 -> 231.4 (−23) |
+| extreme | 168.6 -> **127.4** (−41) | 259.6 -> 241.9 (−18) |
+
+We zeroed this knob back in 3.6 because it blocked early learning -- but that was *before*
+potential shaping existed. It is free to re-enable and it widens the coordination gap the method is
+supposed to exploit.
+
+**What the gate cannot tell us, and why the retest is still worth running.** The gate scores
+*scripted* policies, which do not adapt. `collision_penalty` makes over-assignment costly, and
+over-assignment being free is precisely the reason content did not matter -- so the one thing that
+might restore a content signal is also the one thing a scripted ceiling cannot measure. That is an
+argument for running the content arms (`oracle` / `uniform_s` / `full`) on the coalition env **with
+the collision tax on**, and against any further physics surgery.
+
 ### 3.21 The crew-size curve, what the episode limit really does, and the primitive we lack
 
 Measured directly (`scratchpad/crewcurve.py`): steps for k agents to dribble one package 1.0 units
