@@ -1559,3 +1559,70 @@ package" an inescapable local optimum. Stiction is a harder wall: early random p
 literally zero and give no gradient at all. `configs/env/transport_coalition_v3.yaml` is a PROBE
 until a qmix run shows it climbs off the floor.
 
+### 3.26 The v2 ladder: membership CONTENT does not matter, but the architecture is worth ~2x
+
+Four arms on v2 (cap 0.06, collision 0, seed 0), budget-matched against the QMIX reference
+(`probe_v2/cap`). `oracle` and `uniform_s` were stopped once plateaued; `full` and `detached`
+were still climbing when the window closed, so their asymptote is NOT established.
+
+| arm | deliveries | where |
+|---|---|---|
+| `uniform_s` (constant S) | 3.2 - 3.9 | plateau from ~1.4M |
+| `oracle` (ground truth S) | 3.3 - 3.9 | plateau from ~1.4M |
+| `detached` | 3.05 | still rising at 1.56M |
+| `full` | 2.55 | still rising at 1.51M |
+| qmix (flat) | 3.31 | plateau from ~2.9M |
+
+**Two results, pulling opposite ways.**
+
+1. **The null replicates, with the strongest control yet.** `oracle` is the UPPER BOUND on what any
+   membership provider can extract, and it matches `uniform_s` -- a matrix with literally no
+   information -- to within eval noise (they swapped rank twice: 0.80/1.44, 3.34/3.58, 3.78/3.42,
+   3.86/3.39). Since even ground truth cannot beat a constant, this is a property of **the task**,
+   not of our learning. 3.17's result was not a failure of CoalitionMix.
+2. **The CoalitionMix architecture is a real sample-efficiency win, and it is not about
+   coalitions.** Both fixed-membership arms reach the scripted ceiling by ~1.4M; flat QMIX needs
+   ~2.9M. That is ~2x, from the per-slot nonlinearity and the extra mixer capacity, with the
+   membership held constant.
+
+**Honest caveats.** Single seed. `full`/`detached` never reached plateau, so "learning S costs
+sample efficiency and buys nothing" is consistent with the data but not established -- they were
+tracking `oracle`'s curve, which later caught up. A rank order read before ~1.4M would have been
+wrong twice over, which is the main lesson about reading these curves early.
+
+### 3.27 v3 is saturated by flat QMIX under a COUNT reward; the mass-weighted reward is required
+
+v3 qmix ran the full 4M: **last-5 mean 2.10, plateaued** (2.38 1.75 2.44 2.19 2.12 2.25 2.00 1.94).
+The scripted `assign` ceiling for the same config is **2.21 deliveries**. Flat QMIX is therefore at
+**95% of the ceiling** -- v3, as configured, is saturated exactly the way v2 was.
+
+The reason is the one 3.24 measured and 3.25 flagged as "the obvious next lever". The whole
+coalition signal is in the MASS column, not the COUNT column:
+
+| v3 payoff | assign | partition | ratio |
+|---|---|---|---|
+| count deliveries | 2.21 | 1.40 | 1.58x |
+| **mass delivered** | **7.03** | **2.96** | **2.38x** |
+
+Under a count reward a heavy package is worth the same +1 as a light one for ~3x the agent-seconds,
+so the best count-policy ignores it -- and the structure that stiction creates goes unrewarded.
+`delivery_bonus_mass_scaled` (default off, normalised by the mean mass so uniform-mass configs are
+bit-identical) pays per unit mass instead.
+
+**But the flag alone does almost nothing, and that is worth recording.** At the current
+`delivery_bonus: 25` against `shaping_factor: 100`, the bonus is only ~19% of the return, so
+mass-weighting it moves the assign-over-blind RETURN ratio from 1.71x to just 1.83x. The bonus has
+to be raised for the signal to reach the learner:
+
+| delivery_bonus | shaping_factor | reward | assign/partition | assign/swarm |
+|---|---|---|---|---|
+| 25 | 100 | count | 1.71x | 1.81x |
+| 25 | 100 | mass | 1.83x | 1.79x |
+| 150 | 100 | mass | 2.05x | 1.45x |
+| 150 | 20 | mass | **2.24x** | 1.25x |
+
+There is a trade-off along that column: everything that sharpens the membership-content signal
+blunts the coordination-vs-swarm signal, because six agents always clear any single breakaway
+threshold while a split risks stranding a crew. `150 / 100 / mass` (2.05x and 1.45x) is the
+balanced point and is what a v4 should use. **None of this is trained yet.**
+
