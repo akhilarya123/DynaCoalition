@@ -1105,7 +1105,13 @@ the kwarg was not reaching VMAS or the sweep was misread; the code was reverted,
 it from here. **A speed cap is the one physics route to a non-monotone payoff, and our negative
 result on it should not be trusted without a re-test.**
 
-### 3.22 package_max_speed WAS a bug, and the task-design search is exhausted
+### 3.22 package_max_speed WAS a bug, and the task-design search is exhausted [SUPERSEDED BY 3.23]
+
+> **Do not act on this section.** Its conclusion -- that the speed cap does not buy
+> coalitions and that task design is exhausted -- came from computing parallelism as
+> `floor(N/k)` instead of `min(floor(N/k), M)`, which inflated solo play by 50%. Corrected
+> in 3.23, the cap is the **strongest** lever found. The measurements below are sound; the
+> conclusions drawn from them are not.
 
 **`package_max_speed` works; 3.15's dead end was wrong.** Re-added it (VMAS `Landmark` takes
 `max_speed`) and it caps exactly: cap 0.15 -> peak 0.1500, cap 0.10 -> peak 0.1000. It also does
@@ -1176,6 +1182,86 @@ the known 3.10 learnability risk, and the deadline is 11 Dec with the report not
 honest framing for the report is that **this project measured why coalition structure fails to
 matter in a cooperative-transport task, and bounded how much task design can change that** -- which
 is a stronger contribution than a tuned win would have been.
+
+### 3.23 CORRECTION to 3.22: the cap is the best lever we have, and I closed the search on an arithmetic error
+
+**3.22 is wrong and this section supersedes it.** It concluded that `package_max_speed` "does not
+buy coalitions" and that task design was exhausted. Both followed from a mistake in my own
+arithmetic, not from the data.
+
+**The error.** I computed how many crews can run in parallel as `floor(N/k)`. At N=6 with crew
+size 1 that is **six crews** -- but there are only **M=4 packages**, and you cannot run six crews
+against four packages. The term is `min(floor(N/k), M)`. Dropping `M` inflated solo play by 50%,
+which is the entire reason "best crew size = 1" came out of every capped row.
+
+Corrected, using the measured `t(k)`:
+
+| crew | crews (M-capped) | uncapped throughput | capped 0.10 |
+|---|---|---|---|
+| 1 | 4 | 0.0199 | 0.0199 |
+| **2** | **3** | **0.0280** | **0.0256** |
+| 3 | 2 | 0.0241 | 0.0175 |
+| 6 (swarm) | 1 | 0.0227 | **0.0092** |
+
+Uncapped this predicts 1.23x, and the gate had already measured 1.25x -- **the corrected model
+reproduces reality, which is how I know the original was wrong rather than merely different.**
+
+**Measured, 128 episodes, crew 2 (the floor from 3.21, not the false force threshold):**
+
+| episode limit | cap | partition | swarm | dribble | vs swarm | vs greedy |
+|---|---|---|---|---|---|---|
+| 200 | none | 2.18 | 1.74 | 1.84 | 1.25x | 1.19x |
+| 200 | 0.10 | 2.04 | 1.35 | 1.62 | **1.51x** | 1.25x |
+| 200 | 0.04 | 1.03 | 0.70 | 0.70 | 1.47x | 1.48x |
+| 400 | none | 3.99 | 3.06 | 3.35 | 1.30x | 1.19x |
+| **400** | **0.06** | **3.27** | 1.83 | 2.46 | **1.79x** | **1.33x** |
+
+**The trade I had assumed does not exist.** T=400 with cap 0.06 beats the v1 task on *both* axes:
+1.79x vs 1.25x coordination advantage AND 3.27 vs 2.18 deliveries. Caps below ~0.06 start hurting
+everyone, so there is an interior optimum rather than "lower is better".
+
+**Why the measured gain (1.3-1.8x) is below the idealised 2.79x, and what it implies.** The cap
+only acts while agents are *pushing*. Estimating from the gate: a delivery takes ~275 steps, of
+which ~94 is pushing. **About two thirds of every episode is travel and positioning**, where the
+cap is irrelevant, so any push-phase mechanism is diluted roughly threefold.
+
+That also answers "why is overkill weaker here than in SMAC". We *can* implement overkill and did:
+capping speed means surplus pushers contribute exactly zero, which is the same economics as surplus
+damage on a dying target. StarCraft units attack at range and continuously, so those economics hold
+for a whole engagement; our agents must first walk to a precise spot behind a specific package.
+
+**That diagnosis made a prediction, and it held.** If dilution is the problem, add a mechanism that
+acts during the other two thirds. `collision_penalty` taxes crowding at all times:
+
+| config | partition | swarm | dribble | **return, partition / dribble** |
+|---|---|---|---|---|
+| cap 0.06, coll 0 | 386.8 | 178.7 | 283.6 | 1.36x |
+| cap 0.06, coll 0.05 | 375.6 | 135.0 | 258.7 | **1.45x** |
+| cap 0.06, coll 0.25 | 330.8 | **-40.0** | 159.0 | **2.08x** |
+
+At 0.25, swarming earns *negative* return -- worse than standing still.
+
+**The number that may explain the whole project.** Return is what a learner optimises, and on the
+task every result in 3.14-3.19 came from, coordinating pays a premium of just **1.16x**. A 16%
+reward edge is plausibly too small to drive learning at all. If that is right, "membership content
+does not matter" was never a fact about our method -- it was a fact about a task that barely paid
+for the thing we were measuring. v2 pays 1.45x-2.08x.
+
+**`configs/env/transport_coalition_v2.yaml`** (branch) is the result: N=6, M=4, T=400, cap 0.06,
+collision set per run.
+
+**Two things this does NOT establish, and the second is the one that killed Phase 1.** Everything
+above is scripted policies. The gate measures the landscape *at* the optimum, never the path to it.
+And `collision_penalty` 0.25 is **25x the value that broke 3.6**, where 0.01 cost -8 return per
+episode and made "never touch a package" a local optimum epsilon-greedy could not escape. A
+learnability probe (plain QMIX, 1M steps, four arms: v1, cap only, cap+0.05, cap+0.25) is running
+before any ladder is considered.
+
+**Process note, because it is the same failure twice.** 3.15 dismissed `max_speed` by choosing cap
+values from a *mean* package speed of 0.08 when peaks reach 0.45. I repeated that dismissal this
+session and added a second error on top, then recommended closing the search on the strength of
+both. The gate is cheap precisely so that claims like this get measured instead of reasoned about;
+it only helped once I stopped arguing from the physics and ran it.
 
 ## 4. What I changed in your files
 
@@ -1361,3 +1447,9 @@ numpy 2.5.5 — a newer stack than you tested on):
   still does not buy coalitions, because a lone agent delivers, and the mass that fixes that stops
   the cap binding. Heavy packages measured 1.19x against a predicted 1.88x. Four levers tried,
   none beats the current environment. Task-design search closed.
+- **3.23 corrects 3.22:** the speed cap is the strongest lever found, not a dead end. 3.22's
+  conclusion rested on computing parallelism as `floor(N/k)` instead of `min(floor(N/k), M)`.
+  Corrected, T=400 with cap 0.06 beats the v1 task on coordination advantage (1.79x vs 1.25x) AND
+  on deliveries (3.27 vs 2.18). Adding `collision_penalty` covers the ~66% of an episode the cap
+  cannot reach, taking the RETURN edge for coordinating from 1.16x to 1.45-2.08x. A four-arm
+  learnability probe is running.
