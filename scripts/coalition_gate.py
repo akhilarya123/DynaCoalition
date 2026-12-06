@@ -68,6 +68,9 @@ p.add_argument("--crew", type=int, default=None,
                     "pass it here, or partition silently degenerates into swarm when the "
                     "derived crew is big enough that floor(N/crew) == 1.")
 p.add_argument("--packages", type=int, default=None, help="override M")
+p.add_argument("--stiction", type=float, nargs="+", default=None,
+               help="minimum crew per package for it to move AT ALL (static friction). "
+                    "One value per package, or one value for all. Omit = off.")
 args = p.parse_args()
 
 cfg = load_config("configs/base.yaml", args.env)
@@ -158,16 +161,43 @@ def _fill(agent_pos, pkg_pos, chosen, req, blind):
 
 def _targets(data, blind):
     agent_pos, pkg_pos, goal = parse(data["state"])
-    req = torch.tensor([FR * m for m in MASSES])                      # (M,) force needed
+    mvec = torch.tensor(MASSES, dtype=torch.float)                    # (M,) the TRUE masses
+    # A mass-BLIND policy cannot see WHICH package is heavy, so it assumes every
+    # package weighs the fleet average. That is what makes `partition` a real
+    # control under heterogeneous masses.
+    #
+    # BUG THIS FIXES: `blind` used to affect only _fill's per-agent strength
+    # (gain = U vs SVEC[a]). With equal agent strengths SVEC[a] == U, so `blind`
+    # was a NO-OP and assign was byte-identical to partition -- the gate reported
+    # "mass heterogeneity does not pay" without ever being able to see an effect.
+    # The second bug: the --crew path hardcoded blind=True, collapsing them even
+    # when strengths DID differ.
+    seen = mvec if not blind else mvec.mean().expand(mvec.shape).clone()
+    req = FR * seen                                     # (M,) force the policy BELIEVES is needed
     dist = (pkg_pos - goal[:, None, :]).norm(dim=-1)                  # (E,M)
     cheap = req[None, :] / max(float(SVEC.max()), 1e-8)               # agents needed if all strong
     order = (cheap * 1000 + dist).argsort(dim=1)
-    if args.crew:                       # measured floor overrides the (false) force threshold
-        keep = max(1, N // args.crew)
+    if STIC is not None:
+        # Under stiction the breakaway crew IS the physical requirement, so a
+        # mass-aware policy sizes each crew to it. A blind policy only knows the
+        # AVERAGE requirement and spreads that evenly -- which is why it strands
+        # agents on packages that can never move.
+        sv = torch.tensor(STIC, dtype=torch.float)
+        crew_k = sv if not blind else sv.mean().round().clamp(min=1.0).expand(sv.shape).clone()
+        budget = crew_k[order].cumsum(dim=1) <= N
+        keep = max(1, int(budget.sum(dim=1).clamp(min=1).max().item()))
         chosen = order[:, :keep]
-        # a crew is "done" once it holds args.crew agents, whatever the force says
-        reqs = torch.full((E, keep), float(args.crew) * U - 1e-6)
-        idx = _fill(agent_pos, pkg_pos, chosen, reqs, blind=True)
+        reqs = crew_k[chosen] * U - 1e-6
+        idx = _fill(agent_pos, pkg_pos, chosen, reqs, blind)
+    elif args.crew:                     # measured floor replaces the (false) force threshold
+        # Mass-aware: scale the measured floor by this package's mass vs average.
+        # Under `blind` every `seen` is the mean, so crew_k is flat at args.crew.
+        crew_k = (args.crew * seen / float(mvec.mean())).round().clamp(min=1.0)   # (M,)
+        budget = crew_k[order].cumsum(dim=1) <= N
+        keep = max(1, int(budget.sum(dim=1).clamp(min=1).max().item()))
+        chosen = order[:, :keep]
+        reqs = crew_k[chosen] * U - 1e-6
+        idx = _fill(agent_pos, pkg_pos, chosen, reqs, blind)
     else:
         budget = (req[order] / U).ceil().cumsum(dim=1) <= N
         keep = max(1, int(budget.sum(dim=1).clamp(min=1).max().item()))
@@ -203,10 +233,18 @@ def run(pol, **over):
     env = TransportEnv(spec, num_envs=E, device="cpu", seed=0, **{**PHYS, **over})
     data = env.reset()
     total = torch.zeros(E)
+    # Mass-weighted deliveries: under a count-based reward every package is worth
+    # 1, so a heavy package is a TRAP (same payoff, far more agent-seconds). This
+    # accumulates sum(mass of each package delivered), which is the payoff a
+    # mass-weighted reward would pay. delivered_mask is (E,M) for THIS step.
+    mvec = torch.tensor(MASSES, dtype=torch.float)
+    mass_del = torch.zeros(E)
     for _ in range(T):
         data, r, d, info = env.step(pol(data))
         total += r.reshape(E, -1)[:, 0].float() if r.ndim > 1 else r.float()
-    return float(info["delivered_total"].float().mean()), float(total.mean())
+        mass_del += (info["delivered_mask"].float() * mvec).sum(-1)
+    return (float(info["delivered_total"].float().mean()), float(total.mean()),
+            float(mass_del.mean()))
 
 
 SETS = ([args.masses] if args.masses else
@@ -219,6 +257,10 @@ POLS = [("assign", assign), ("partition", partition), ("swarm", swarm), ("dribbl
 for masses in SETS:
     MASSES = list(masses) + [masses[-1]] * (M - len(masses))
     MASSES = MASSES[:M]
+    STIC = None
+    if args.stiction:
+        _s = [int(x) for x in args.stiction]
+        STIC = (_s + [_s[-1]] * M)[:M]
     needs = [round(FR * m / U + 0.5) for m in MASSES]
     label = "homogeneous" if len(set(MASSES)) == 1 else "heterogeneous"
     print(f"masses {MASSES}  ->  crews needed {needs}  (sum {sum(needs)} vs N={N})   [{label}]")
@@ -226,11 +268,16 @@ for masses in SETS:
         for capstr in args.cap:
           cap = None if capstr == "none" else float(capstr)
           res = {n: run(f, package_mass=MASSES, collision_penalty=coll,
-                        package_max_speed=cap) for n, f in POLS}
+                        package_max_speed=cap, package_stiction_crew=STIC)
+                 for n, f in POLS}
           head = f"  coll={coll:<5} cap={capstr:<5}"
           print(f"{head} {'':<4}" + "".join(f"{n:>12}" for n, _ in POLS))
           print(f"{'':<24}deliveries" + "".join(f"{res[n][0]:>12.2f}" for n, _ in POLS))
           print(f"{'':<24}return    " + "".join(f"{res[n][1]:>12.1f}" for n, _ in POLS))
+          print(f"{'':<24}mass deliv" + "".join(f"{res[n][2]:>12.2f}" for n, _ in POLS))
+          a_p = res["assign"][2] - res["partition"][2]
+          print(f"{'':<24}assign - partition:  count {res['assign'][0] - res['partition'][0]:+.2f}"
+                f"   MASS {a_p:+.2f}")
           sw = res["swarm"][0] or 1e-9
           print(f"{'':<24}partition / swarm = {res['partition'][0] / sw:.2f}x"
                 f"   partition / dribble = {res['partition'][0] / (res['dribble'][0] or 1e-9):.2f}x")

@@ -115,6 +115,19 @@ def _make_scenario_class():
             # surplus agents are wasted the way surplus damage is wasted to SMAC's
             # overkill. None = uncapped. See 3.21.
             self.package_max_speed = kwargs.pop("package_max_speed", None)
+            # STATIC friction (stiction). VMAS ``linear_friction`` is KINETIC only:
+            # it decelerates moving bodies but never opposes a body at rest, which
+            # is why 3.21 found a lone agent creeps a heavy package home at
+            # 0.005/step and the force threshold k*u > friction*mass never held.
+            # Real static friction needs applied force to exceed a breakaway value
+            # before anything moves at all. With equal-strength agents the applied
+            # force is proportional to the number of agents in contact, so stiction
+            # is exactly a MINIMUM CREW: below it the package does not move, period.
+            # That is what turns a wrong-sized crew from "slower" into "useless",
+            # which is the precondition for WHICH-coalition to matter. Scalar or
+            # per-package sequence; None = off (default), so this is inert unless
+            # a config asks for it.
+            self.package_stiction_crew = kwargs.pop("package_stiction_crew", None)
             self.obs_k = kwargs.pop("obs_k_packages", 2)
             env_seed = int(kwargs.pop("env_seed", 0))
             self.agent_shaping_factor = float(kwargs.pop("agent_shaping_factor", 0.0))
@@ -137,6 +150,19 @@ def _make_scenario_class():
             # how many groups there are. With identical packages any balanced split
             # is as good as any other by symmetry, which is a problem for any method
             # whose job is to learn the grouping.
+            if self.package_stiction_crew is None:
+                self.stiction_crews = None
+            elif isinstance(self.package_stiction_crew, (list, tuple)):
+                if len(self.package_stiction_crew) != self.n_packages:
+                    raise ContractError(
+                        f"package_stiction_crew has {len(self.package_stiction_crew)} "
+                        f"entries, need one per package (n_packages={self.n_packages})"
+                    )
+                self.stiction_crews = [int(c) for c in self.package_stiction_crew]
+            else:
+                self.stiction_crews = [int(self.package_stiction_crew)] * self.n_packages
+            if self.stiction_crews is not None and min(self.stiction_crews) < 0:
+                raise ContractError("package_stiction_crew entries must be >= 0")
             if isinstance(self.package_mass, (list, tuple)):
                 if len(self.package_mass) != self.n_packages:
                     raise ContractError(
@@ -570,10 +596,33 @@ class TransportEnv:
         if int(a.min()) < 0 or int(a.max()) >= self.spec.n_actions:
             raise ValueError("actions out of range [0, 4]")
         flat = self._action_table[a]  # (E, N)
+        sc = self.scenario
+        # STICTION: snapshot before the step so an under-crewed package can be put
+        # back exactly where it was. Zeroing velocity alone is not enough -- the
+        # integrator has already advanced the position by the time we see it.
+        stic = getattr(sc, "stiction_crews", None)
+        if stic is not None:
+            prev_pos = [pk.state.pos.clone() for pk in sc.packages]
+            prev_vel = [pk.state.vel.clone() for pk in sc.packages]
         self._env.step([flat[:, i : i + 1] for i in range(self.spec.n_agents)])
+        if stic is not None:
+            # gt_coalitions is (E, N): 0 = touching nothing, k+1 = touching package k.
+            labels = sc.gt_coalitions()
+            # A package DELIVERED this step was just teleported away by _respawn.
+            # Reverting it would drop it back on the goal, where it is re-counted
+            # as delivered every subsequent step -- an infinite delivery farm that
+            # produced 365 deliveries per 400-step episode before this guard.
+            just_delivered = sc.delivered_mask                # (E,M) bool, this step
+            for k, pk in enumerate(sc.packages):
+                need = stic[k]
+                if need <= 1:
+                    continue  # a crew of 1 is no constraint; skip the work
+                crew = (labels == (k + 1)).sum(dim=-1)        # (E,) agents in contact
+                stuck = ((crew < need) & ~just_delivered[:, k])[:, None]
+                pk.state.pos = torch.where(stuck, prev_pos[k], pk.state.pos)
+                pk.state.vel = torch.where(stuck, torch.zeros_like(prev_vel[k]), pk.state.vel)
         self._t += 1
 
-        sc = self.scenario
         done_flag = self._t >= self.spec.episode_limit
         done = torch.full((self.num_envs, 1), float(done_flag), device=self.device)
         info = {
