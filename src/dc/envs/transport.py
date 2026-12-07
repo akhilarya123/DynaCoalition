@@ -113,6 +113,25 @@ def _make_scenario_class():
             # Normalised by the mean mass so delivery_bonus keeps its old scale.
             self.delivery_bonus_mass_scaled = bool(
                 kwargs.pop("delivery_bonus_mass_scaled", False))
+            # v5 (3.29/3.31): a FINITE package set. With respawn the set is
+            # stationary and "go to the nearest package" is a complete strategy
+            # that never pays for ignoring anything -- respawn is a scarcity
+            # VALVE, and 3.28 established that scarcity is what makes membership
+            # content pay. With respawn off, ignoring a package forfeits its
+            # reward for good and the team must SEQUENCE: form a crew, deliver,
+            # dissolve, re-form. First task here where the correct S must CHANGE
+            # within an episode.
+            self.package_respawn = bool(kwargs.pop("package_respawn", True))
+            # Decayed delivery bonus: d(t) = floor + (1-floor)*(1 - t/T).
+            # The floor matters: at floor 0 a late delivery is worth ~nothing and
+            # abandoning the awkward package becomes optimal again, rebuilding the
+            # exact pathology no-respawn is meant to remove.
+            self.delivery_decay_floor = kwargs.pop("delivery_decay_floor", None)
+            if self.delivery_decay_floor is not None:
+                f = float(self.delivery_decay_floor)
+                if not 0.0 <= f <= 1.0:
+                    raise ContractError(f"delivery_decay_floor must be in [0,1], got {f}")
+                self.delivery_decay_floor = f
             self.collision_penalty = kwargs.pop("collision_penalty", 0.0)
             self.contact_threshold = kwargs.pop("contact_threshold", 0.02)
             # Coulomb-style kinetic friction on packages (VMAS ``linear_friction``,
@@ -260,6 +279,11 @@ def _make_scenario_class():
             self.delivered_total = torch.zeros(e, device=device)
             self.delivered_now = torch.zeros(e, device=device)
             self.delivered_mask = torch.zeros(e, self.n_packages, dtype=torch.bool, device=device)
+            # active[k] goes False once package k is delivered and respawn is off.
+            # An inactive package is parked outside the arena and must be invisible
+            # to delivery detection, to shaping, and to contact labels.
+            self.active = torch.ones(e, self.n_packages, dtype=torch.bool, device=device)
+            self._step_t = torch.zeros(e, device=device)
             self._rew = torch.zeros(e, device=device)
             self._obs_all = torch.zeros(e, self.n_agents, obs_dim_for(self.obs_k), device=device)
             return world
@@ -332,6 +356,8 @@ def _make_scenario_class():
             self.delivered_total[sel] = 0.0
             self.delivered_now[sel] = 0.0
             self.delivered_mask[sel] = False
+            self.active[sel] = True
+            self._step_t[sel] = 0.0
             self._rew[sel] = 0.0
             self._refresh_obs()
 
@@ -385,11 +411,17 @@ def _make_scenario_class():
             g = self.shaping_gamma
             pkg, goal = self.pkg_pos(), self.goal_pos()
             dist = (pkg - goal[:, None, :]).norm(dim=-1)  # (E,M)
-            shaping = dist * self.shaping_factor
+            # An inactive package contributes NOTHING to the potential. Freezing
+            # its term is not enough: with shaping_gamma < 1 a frozen-but-nonzero
+            # term drips (1-g)*shaping_k every step forever -- free income for
+            # having delivered something. Both sides must be zeroed.
+            shaping = dist * self.shaping_factor * self.active.float()
             r_pkg = (self.shaping - g * shaping).sum(-1)  # Phi(s') - Phi(s), Phi = -shaping
             a_pot = self._agent_potential()  # (E,), pre-respawn state
             r_agent = self.agent_shaping - g * a_pot
-            delivered = on_goal(pkg, goal, self.goal_radius)  # (E,M) bool
+            # Parked packages sit outside the arena, but gate on `active` anyway
+            # so a delivery can never be double-counted.
+            delivered = on_goal(pkg, goal, self.goal_radius) & self.active  # (E,M) bool
             n_del = delivered.sum(-1).float()
 
             ap = self.agent_pos()
@@ -403,6 +435,12 @@ def _make_scenario_class():
                 paid = (delivered.float() * mv).sum(-1) / float(mv.mean())
             else:
                 paid = n_del
+            # Decay applies to the BONUS only, never to shaping, which must stay a
+            # clean potential (otherwise it is no longer telescoping).
+            if self.delivery_decay_floor is not None:
+                T_lim = float(getattr(self, "episode_limit", 0) or 1)
+                f = self.delivery_decay_floor
+                paid = paid * (f + (1.0 - f) * (1.0 - (self._step_t / T_lim).clamp(0.0, 1.0)))
             bonus, coll = self.delivery_bonus * paid, -self.collision_penalty * n_coll
             self._rew = r_pkg + r_agent + bonus + coll
             self._parts = {"package": r_pkg, "agent": r_agent, "bonus": bonus, "collision": coll}
@@ -412,11 +450,44 @@ def _make_scenario_class():
             self.delivered_mask = delivered.clone()  # (E, M): package k <-> gt label k + 1
             self.delivered_total = self.delivered_total + n_del
 
+            self._step_t = self._step_t + 1.0
             if bool(delivered.any()):
-                self._respawn(delivered)
+                if self.package_respawn:
+                    self._respawn(delivered)
+                else:
+                    self._park(delivered)
                 # the teleport moves every hit position: re-baseline so it earns or costs nothing
                 self.agent_shaping = torch.where(delivered.any(-1), self._agent_potential(), self.agent_shaping)
             self._refresh_obs()
+
+        def _park(self, delivered):
+            """Retire delivered packages: park them outside the arena for good.
+
+            VMAS cannot delete entities mid-episode, so "removed" means parked
+            where no agent can reach and flagged inactive. Three things then treat
+            it as gone: delivery detection (gated on ``active`` in post_step), the
+            shaping potential (zeroed on BOTH sides, here and there), and contact
+            labels (nothing is within contact_threshold of a body 3 semidims out,
+            so ``gt_coalitions`` falls out for free).
+
+            3 semidims, not 10: the parked position still enters the state vector
+            raw, and feeding a network coordinates an order of magnitude outside
+            its training range invites trouble. Agents are clamped to +/-1 semidim,
+            so 3x is already unreachable.
+            """
+            lim = self.world_semidim
+            far = torch.tensor([3.0 * lim, 3.0 * lim], device=delivered.device)
+            for k, pk in enumerate(self.packages):
+                hit = delivered[:, k : k + 1]                     # (E,1)
+                pk.set_pos(torch.where(hit, far.expand_as(pk.state.pos), pk.state.pos),
+                           batch_index=None)
+                pk.set_vel(torch.where(hit, torch.zeros_like(pk.state.vel), pk.state.vel),
+                           batch_index=None)
+            self.active = self.active & ~delivered
+            # Re-baseline: zero the potential term for everything now inactive so
+            # the next step's (self.shaping - g*shaping) contributes exactly 0.
+            self.shaping = torch.where(self.active, self.shaping,
+                                       torch.zeros_like(self.shaping))
 
         def _respawn(self, delivered, tries: int = 16):
             """Move delivered packages to random valid spots; zero their motion."""
@@ -561,6 +632,8 @@ class TransportEnv:
             n_packages=spec.n_packages,
             **physics,
         )
+        # The scenario computes the decayed bonus but only the wrapper knows T.
+        self.scenario.episode_limit = int(spec.episode_limit)
         self._action_table = torch.tensor(_VMAS_FLAT_ACTION, dtype=torch.long, device=self.device)
         self._t = 0
 
@@ -635,7 +708,10 @@ class TransportEnv:
                 if need <= 1:
                     continue  # a crew of 1 is no constraint; skip the work
                 crew = (labels == (k + 1)).sum(dim=-1)        # (E,) agents in contact
-                stuck = ((crew < need) & ~just_delivered[:, k])[:, None]
+                # `active` is required: a package parked on an EARLIER step has
+                # crew 0 < need and just_delivered False, so without it the revert
+                # path fires every step for the rest of the episode.
+                stuck = ((crew < need) & ~just_delivered[:, k] & sc.active[:, k])[:, None]
                 pk.state.pos = torch.where(stuck, prev_pos[k], pk.state.pos)
                 pk.state.vel = torch.where(stuck, torch.zeros_like(prev_vel[k]), pk.state.vel)
         self._t += 1
@@ -646,6 +722,7 @@ class TransportEnv:
             "delivered_now": sc.delivered_now.clone(),
             "delivered_total": sc.delivered_total.clone(),
             "delivered_mask": sc.delivered_mask.clone(),  # (E, M) bool; True at k = package k delivered
+            "active": sc.active.clone(),  # (E, M) bool; False once retired (respawn off)
             "truncated": done.clone(),  # time limit only: bootstrap-vs-terminal is the loop's call
             # the reward split into its terms; they sum to the reward. (E,) each.
             "reward_package": sc._parts["package"].clone(),
