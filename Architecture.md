@@ -10,6 +10,17 @@ In cooperative MARL, agents share one team reward, but usually only a few agents
 
 **The question we test:** does letting the team TD loss shape the grouping give better groups and better return than learning the grouping from structure alone?
 
+> **STATUS, 2026-12-06 -- the design below is unchanged and implemented as written; the
+> EMPIRICAL answer is in [decisions/abhishek.md](decisions/abhishek.md) 3.14-3.32.** On the
+> capped transport task (v2, N = 6, M = 4, 4M steps, seed 0) the answer is **no**: `full` and
+> `detached` reach the same plateau, and so do `oracle` (ground-truth memberships) and
+> `uniform_s` (the CONSTANT matrix `S[i,k] = 1/(K+1)`). Since perfect membership information
+> does not beat a matrix containing none, the limitation is a property of the **task**, not of
+> this architecture. The ~2x sample-efficiency gain over flat QMIX is real but comes from the
+> MIXER's form -- `Q_tot = Σ_k g(Q_k)` is strictly more expressive than one flat hypernetwork
+> -- and `uniform_s` obtains all of it. Nothing here needs changing to explain that; the work
+> since has been on task design (3.25, 3.27, 3.29). **Caveat: n = 1 seed throughout.**
+
 ## 2. Figure
 
 ![DynaCoalition architecture](figures/figure1_architecture.png)
@@ -109,6 +120,13 @@ Let S_c = S[..., 1:] (the coalition columns, without background) and D = diag(Σ
 | **Oracle (contact)** | n/a | One-hot from ground-truth contact labels (background = column 0) | n/a |
 | **Position clustering** | n/a | Spatial clustering of p (k-means or soft RBF), same mixer | n/a |
 | **Random S** | n/a | Random memberships (e.g., Dirichlet) | n/a |
+| **Uniform S** | n/a | The CONSTANT matrix `S[i,k] = 1/(K+1)` — maximal spreading, zero noise, zero information | n/a |
+
+`uniform_s` is not in the original plan; it was added to split a confound (3.14): `random_s`
+scored best of six providers at N = 6, which could mean the gain is the mixer's expressiveness
+(spreading) or dropout-style regularisation (noise). `uniform_s` has the spreading and none of
+the noise. It matched, so the gain is expressiveness — and it is also the FLOOR that `oracle`
+fails to beat, which is the project's central negative result (3.26).
 
 The full method and the detached ablation are **identical except for the detach**, which is what makes the comparison valid. The controls replace S with a fixed or generated matrix of the same shape and pass it through the same mixer. VAST-spatial uses its own QMIX-over-K operator (see [EXPERIMENT_PLAN.md](EXPERIMENT_PLAN.md)). Outer baselines: QMIX and VDN.
 
@@ -134,7 +152,7 @@ y = r + gamma * Q_next          # NO (1 - done): see "Time limits" below
 L_td = (((Q_tot - y.detach()) ** 2) * mask).sum() / mask.sum()
 ```
 
-**Time limits (why there is no `(1 − done)`).** Packages respawn, so nothing in transport is ever truly terminal: the episode stops only because we cut it at 200 steps. Zeroing the future value there would train the network to believe the world ends at step 200, for a clock the agent cannot observe, and with γ = 0.99 that error propagates back through much of the episode. So **the target bootstraps through the time limit** (Pardo et al., 2018). `dones` stays in the batch as a truncation marker for bookkeeping and masking. If a task with real terminal states is added later (the optional SMAC extension), it needs its own `terminated` flag and the target becomes `r + γ·(1 − terminated)·Q_next`.
+**Time limits (why there is no `(1 − done)`).** Packages respawn, so nothing in transport is ever truly terminal: the episode stops only because we cut it at the limit (**400 steps** in every coalition task v1-v4; the 200 below is the original plan's figure). Zeroing the future value there would train the network to believe the world ends at step 200, for a clock the agent cannot observe, and with γ = 0.99 that error propagates back through much of the episode. So **the target bootstraps through the time limit** (Pardo et al., 2018). `dones` stays in the batch as a truncation marker for bookkeeping and masking. If a task with real terminal states is added later (the optional SMAC extension), it needs its own `terminated` flag and the target becomes `r + γ·(1 − terminated)·Q_next`.
 
 **Schedules (defaults, to tune):**
 - ε anneals from 1.0 down to about 0.05.
@@ -218,7 +236,8 @@ def compute_structure_loss(S, W, mask, *, cap: float, betas: dict) -> dict:
 - [ ] `y.detach()` is used, and the target is computed under `no_grad`.
 - [ ] Double Q is correct: the online network chooses and the target network evaluates.
 - [ ] No off-by-one between t and t+1 slices.
-- [ ] The target bootstraps through the 200-step limit — **no** `(1 − done)` factor, since the limit is a truncation, not a terminal state (Section 7). Only a real `terminated` flag may zero the future value.
+- [ ] The target bootstraps through the episode limit (400 steps in v1-v4) — **no** `(1 − done)` factor, since the limit is a truncation, not a terminal state (Section 7). Only a real `terminated` flag may zero the future value.
+- [ ] **If `package_respawn` is ever set false (v5, 3.29/3.31):** a retired package must be removed from the shaping potential on BOTH sides, not frozen — with `shaping_gamma < 1` a frozen-but-nonzero term drips `(1−g)·shaping_k` every step forever. It must also be excluded from the stiction revert, or it is dragged back into play every step.
 - [ ] GRU hidden states are reset at the start of each episode, for both online and target networks.
 - [ ] The target copy includes the graph network, w-head, g, g_bg, and b.
 - [ ] The detach covers Q_k, the background, m_k, and z_k (everything uses S_mix).

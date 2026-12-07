@@ -1,20 +1,42 @@
 # Experiment Plan, Work Split, and Decisions
 
+> **STATUS, 2026-12-06.** This plan was written before any runs. Much of it has been
+> overtaken by measurement. The authoritative record of what was actually run and found is
+> **[decisions/abhishek.md](decisions/abhishek.md) sections 3.14-3.32**. Lines below that are
+> now known to be wrong are marked **[SUPERSEDED]** in place rather than deleted, so the
+> reasoning stays auditable.
+>
+> **The three results that change how this plan should be read:**
+> 1. **The headline comparison is a null, and a strong one.** On the capped task (v2), ground
+>    truth membership (`oracle`) does not beat a CONSTANT membership matrix (`uniform_s`), and
+>    neither beats the learned variants. All of `oracle`, `uniform_s`, `full`, `detached`
+>    converge to the same plateau (3.58-4.11 deliveries/episode). See 3.26.
+> 2. **Full vs Detached -- the comparison this project was built around -- is a wash** on v2.
+>    Section 7's primary success criterion is not met, and section 8's first row applies.
+> 3. **The ~2x gain over flat QMIX is architectural, not coalitional.** `uniform_s` captures
+>    all of it with a matrix containing no information, so it is mixer expressiveness rather
+>    than coalition discovery. See 3.26.
+>
+> Work since has been about building a task where membership CONTENT can matter at all:
+> v3 (static friction, 3.25), v4 (mass-weighted reward, 3.27), v5 (finite package set, 3.29/3.31).
+
 ## 1. Environment: VMAS multi-package transport
 
 A modification of VMAS's `transport` scenario.
 
 | Item | Spec |
 |---|---|
-| Team sizes | N ∈ {12, 24} for the core study; N = 48 optional |
-| Packages | M = N/3, each needing about 3 agents pushing together |
-| Respawning | A delivered package reappears at a random valid location (forces coalitions to re-form within an episode) |
+| Team sizes | **[SUPERSEDED]** planned N ∈ {12, 24}; **every result in 3.14-3.32 is N = 6**, chosen for throughput once the CPU-only budget was measured |
+| Packages | planned M = N/3; **actually M = 4 at N = 6** (M = 2 made coalitions unnecessary -- see 3.15) |
+| Respawning | A delivered package reappears at a random valid location. **[REASSESSED]** This was meant to force coalitions to re-form, but 3.28/3.29 found it is a scarcity VALVE: because a fresh package always appears, "go to the nearest" is a complete strategy that never pays for ignoring anything, and the correct assignment is in practice fixed at reset. v5 proposes removing it |
 | Actions | Discrete {stay, up, down, left, right} (`continuous_actions=False`) |
-| Episode length / γ | 200 steps, γ = 0.99 |
+| Episode length / γ | **[SUPERSEDED]** planned 200 steps; **400 steps in every coalition task (v1-v4)**, γ = 0.99 |
 | Reward (shared) | Σ over packages of progress toward the goal, + a bonus per delivery, − a small collision penalty |
 | Ground-truth labels | `gt_coalitions[i] = k` if agent i is in contact with package k (distance to the package edge below a threshold), else 0. Tie-break: the nearer package |
 
-**Physics tuning (critical):** set package mass and agent force so that **1–2 agents move a package slowly and 3 move it clearly faster.** If a package doesn't move at all with fewer than 3 agents, progress shaping gives no signal early and nothing learns. Options if learning stalls:
+**Physics tuning (critical).** **[SUPERSEDED BY 3.21/3.25]** The intent below -- "1-2 agents move a package slowly and 3 move it clearly faster" -- is not achievable with VMAS friction alone. `linear_friction` is **kinetic only**: it opposes motion but never holds a body at rest, so a single agent creeps a heavy package home at ~0.005/step and the force threshold `k·u > friction·mass` never actually binds (3.21). With no hard threshold a wrong-sized crew is merely SLOWER, every assignment eventually works, and membership content cannot pay. The fix is **static friction** (`package_stiction_crew`, 3.25): below its breakaway crew a package does not move **at all**, which makes the requirement exactly a minimum crew size. Original text follows.
+
+**Original intent:** set package mass and agent force so that **1–2 agents move a package slowly and 3 move it clearly faster.** If a package doesn't move at all with fewer than 3 agents, progress shaping gives no signal early and nothing learns. Options if learning stalls:
 - a small approach reward (risk: hovering),
 - a curriculum of light packages first,
 - a longer ε decay,
@@ -49,9 +71,15 @@ Measure training throughput early (day 2) and size the grid from it.
 ## 4. Protocol
 
 - **Seeds:** 5 per method and setting. One seed = one full training run from scratch.
+  **[NOT MET]** Every result in 3.14-3.32 is **n = 1 (seed 0)**. This is the single largest
+  weakness in the current evidence and the first thing a second machine should fix.
 - **Pairing:** Full and Detached run with the **same seeds on the same machine and device**.
-- **Training budget:** decided after the throughput benchmark. Initial guesses from the original plan: 500k steps at N = 12, 750k at N = 24.
-- **Evaluation:** greedy policy (ε = 0) every 10k steps. The number of episodes per evaluation is open (Section 9).
+- **Training budget:** **[RESOLVED]** 4M env steps at N = 6, `num_envs = 64`. The 500k guess
+  was far too small: on v2 the arms are still climbing at 1.5M and only plateau near 2.5M
+  (3.26). Measured throughput, CPU, 4 threads: flat QMIX ~888k steps/hr, coalition arms
+  ~392k steps/hr. **GPU is SLOWER here** -- 630k at 64 envs, 807k at 256, utilisation pinned
+  at ~15% because the workload is kernel-launch-bound (3.30).
+- **Evaluation:** greedy policy (ε = 0); **every 50k steps in practice** at the 4M budget. The number of episodes per evaluation is open (Section 9).
 - **Score per run:** the mean over the last few evaluations, not just the final one.
 - **Fairness:** equal hyperparameter-tuning budget per method; the same agent network, replay settings, and target-update rule (soft Polyak) for all.
 
@@ -77,7 +105,11 @@ Measure training throughput early (day 2) and size the grid from it.
 
 **Primary:**
 1. **Full beats Detached:** the paired-difference CI excludes 0 on at least one team size (return or packages delivered).
+   **[MEASURED -- NOT MET]** On v2 at 4M, `full` 3.58 vs `detached` 4.08 deliveries/episode,
+   inside each arm's own oscillation band, n = 1. The detach makes no measurable difference (3.26).
 2. **Full is competitive with or better than QMIX and VAST-spatial** in IQM return.
+   **[MEASURED -- MET]** Both reach the same ceiling as flat QMIX in roughly half the steps.
+   But see the null below: `uniform_s` does too, so this is the MIXER, not the coalitions.
 
 **Secondary** (carried over from the proposal):
 - **Grouping quality:** ARI (contact) ≥ 0.5 for the full method, vs. about 0 for random.
@@ -95,6 +127,8 @@ Measure training throughput early (day 2) and size the grid from it.
 | TD gradient healthy, but Full and Detached groupings nearly identical (ARI between them ≈ 1) | Structure losses dominate, so the TD push is too weak | Lower β_cut, retry |
 | TD gradient collapses early, and mean max membership → 1 early | **Saturation** (training failure) | Raise T, lower β_sharp, sharpen later, rerun |
 | No method learns, QMIX included | **Environment** problem | Tune physics, shaping, or curriculum |
+| **Ground truth (`oracle`) does not beat a CONSTANT matrix (`uniform_s`)** | **[ADDED 3.26 -- this is where we landed]** The limitation is a property of the TASK, not the method. If perfect membership information buys nothing, no learned membership can | Do not tune the method. Build a task where membership content can pay: break the symmetry that makes any balanced split equivalent (3.25, 3.27, 3.29) |
+| A group-blind scripted policy reaches the scripted ceiling | **Task is saturated**; there is no headroom for any coalition method to show a gain | Change the reward so the structure is worth something (3.27), and screen on the gate before training |
 | QMIX learns, Full doesn't | Method or implementation bug | Run the unit tests and check the gradients |
 
 ## 9. Work split
@@ -135,12 +169,27 @@ Measure training throughput early (day 2) and size the grid from it.
 - **The training loop is written from scratch** (thin) rather than forked from pymarl2 or built on BenchMARL: the detach semantics, the shared g and the background head cut across the mixer.
 - **The controls belong to Akhil**, and his M1 owns the unpaired N = 12 runs. No SSH between machines; the fallback for GPU-only work is a config committed to `runs/queue.yaml`.
 
-**Open:**
+**Decided by measurement since (full detail in decisions/abhishek.md):**
+- **Training budget:** 4M env steps at N = 6, `num_envs = 64`. Closes the day-2 item (3.26, 3.30).
+- **CPU vs GPU:** **CPU.** The GPU is slower at every batch size tried; the workload is
+  kernel-launch-bound, not compute-bound (3.30). `num_envs` stays 64 -- raising it would swamp
+  the 1000-EPISODE replay buffer (one 1024-env rollout evicts all prior history) and collapse
+  eval-curve resolution 8x.
+- **Physics constants:** `package_max_speed = 0.06` is the single most important knob (3.23);
+  static friction (`package_stiction_crew`) replaces the force-threshold idea that never
+  worked (3.25); `collision_penalty = 0` -- it is a sample-efficiency accelerant, not
+  asymptotic, and all capped arms converge regardless.
+- **Reward constants:** count-based delivery reward makes a heavy package a TRAP (same payoff,
+  ~3x the agent-seconds), so a mass-weighted bonus is required for mass to matter (3.27).
+- **Run outputs:** `--run-root` must point somewhere durable, never the scratchpad (3.32).
+
+**Still open:**
 - **The overhead threshold:** 1.5× (proposal) vs. 2.0× (Akhil's plan).
 - **Evaluation episodes:** 16 vs. 32 per evaluation.
-- **VAST-spatial assignment:** grid regions vs. k-means.
-- **Training budget per run:** after the day-2 throughput benchmark (CPU vs. GPU, `num_envs` ∈ {32, 128, 512}).
-- **Physics and reward constants:** after the day-3 check.
+- **VAST-spatial assignment:** grid regions vs. k-means. (VAST-spatial has not been run.)
+- **Seeds.** Everything is n = 1. Nothing in the results has error bars.
+- **Whether any task we can build makes membership content pay for a LEARNER.** The gate says
+  v4 should (2.05x), but gate structure does not imply learnability -- v3 proved that (3.27).
 
 **Issues found in the original work-split plan, and how they were resolved:**
 - **4-week schedule, 2 weeks available:** the timeline was compressed and the experiment list trimmed.
