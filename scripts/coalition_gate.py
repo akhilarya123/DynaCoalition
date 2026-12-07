@@ -298,8 +298,30 @@ def run(pol, **over):
             float(mass_del.mean()), done_frac, float(MAKESPAN.mean()))
 
 
+# --env is the source of truth for physics. A flag overrides it; absent a flag
+# we take the yaml's value, and only if the yaml is silent do we fall back to
+# the built-in sweep. Before this, --env supplied N/M/T and the *display* line
+# while package_mass, package_max_speed, package_stiction_crew and
+# delivery_bonus_mass_scaled silently came from gate defaults -- so the header
+# announced "crews needed [1, 2, 3, 3]" while STIC was None and no crew was
+# required at all. Four parameters, each of which produced a plausible wrong
+# number at least once. 3.33 only replicated once all four were passed by hand.
+def _as_list(v):
+    """Physics fields are scalar OR per-package in the yamls: v2 writes
+    `package_mass: 3.0`, v4 writes `package_mass: [1.5, 3.0, 4.5, 4.5]`.
+    Both are valid; a scalar means "same for every package"."""
+    if v is None:
+        return None
+    return list(v) if isinstance(v, (list, tuple)) else [float(v)]
+
+_YAML_MASS = _as_list(PHYS.get("package_mass"))
 SETS = ([args.masses] if args.masses else
+        [_YAML_MASS] if _YAML_MASS else
         [[3.0] * M, [2.0, 3.0, 4.0, 5.0][:M], [2.0, 2.0, 5.0, 5.0][:M]])
+
+MASS_REWARD = bool(args.mass_reward or PHYS.get("delivery_bonus_mass_scaled", False))
+if args.cap == ["none"] and PHYS.get("package_max_speed") is not None:
+    args.cap = [str(PHYS["package_max_speed"])]
 
 print(f"{args.env}: N={N}, M={M}, {T}-step episodes, {E} parallel envs")
 print(f"agent strengths {STRENGTHS}  (mean {U:.2f})")
@@ -309,19 +331,29 @@ POLS = [("assign", assign), ("partition", partition), ("swarm", swarm),
 for masses in SETS:
     MASSES = list(masses) + [masses[-1]] * (M - len(masses))
     MASSES = MASSES[:M]
+    _stic_src = args.stiction or _as_list(PHYS.get("package_stiction_crew"))
     STIC = None
-    if args.stiction:
-        _s = [int(x) for x in args.stiction]
+    if _stic_src:
+        _s = [int(x) for x in _stic_src]
         STIC = (_s + [_s[-1]] * M)[:M]
     needs = [round(FR * m / U + 0.5) for m in MASSES]
     label = "homogeneous" if len(set(MASSES)) == 1 else "heterogeneous"
     print(f"masses {MASSES}  ->  crews needed {needs}  (sum {sum(needs)} vs N={N})   [{label}]")
+    # Report what is actually SIMULATED, not what the yaml asked for. `needs`
+    # above is derived from mass alone and is display-only; STIC is the hard
+    # minimum crew that _targets enforces. When STIC is None there is no
+    # breakaway threshold at all -- the coalition-critical mechanism is absent
+    # and every ratio below is measuring a different task than v3/v4 describe.
+    print(f"  ENFORCED: stiction crew {STIC if STIC else 'NONE -- no hard crew threshold!'}"
+          f" | mass-scaled reward {MASS_REWARD}"
+          f" | bonus {args.bonus if args.bonus else PHYS.get('delivery_bonus')}"
+          f" | shaping {args.shaping if args.shaping is not None else PHYS.get('shaping_factor')}")
     for coll in args.collision:
         for capstr in args.cap:
           cap = None if capstr == "none" else float(capstr)
           res = {n: run(f, package_mass=MASSES, collision_penalty=coll,
                         package_max_speed=cap, package_stiction_crew=STIC,
-                        delivery_bonus_mass_scaled=args.mass_reward,
+                        delivery_bonus_mass_scaled=MASS_REWARD,
                         package_respawn=not args.no_respawn,
                         **({"delivery_decay_floor": args.decay} if args.decay is not None else {}),
                         **({"delivery_bonus": args.bonus} if args.bonus else {}),
