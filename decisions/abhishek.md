@@ -1636,6 +1636,35 @@ blunts the coordination-vs-swarm signal, because six agents always clear any sin
 threshold while a split risks stranding a crew. `150 / 100 / mass` (2.05x and 1.45x) is the
 balanced point and is what a v4 should use. **None of this is trained yet.**
 
+**ADDENDUM: extending the bonus sweep downward, and what it exposes about the gate.** Measured
+on the v4 config (`--cap 0.06`, 128 episodes, mass reward, shaping 100):
+
+| bonus | assign | partition | swarm | assign/partition | assign/swarm | bonus share of return |
+|---|---|---|---|---|---|---|
+| 50 | 339.2 | 179.2 | 203.8 | 1.89x | 1.66x | 31% |
+| 75 | 391.3 | 201.1 | 247.0 | 1.95x | 1.58x | 40% |
+| 100 | 443.4 | 223.1 | 290.3 | 1.99x | 1.53x | 47% |
+| 150 | 547.6 | 267.0 | 376.7 | **2.05x** | 1.45x | 57% |
+
+Every row has IDENTICAL physics -- same deliveries, same `assign - partition` in both count and
+mass, same `partition/swarm`. The returns fit `base + bonus x 2.08` with `base ~= 235.4` across
+all four. That is the gate's scripted policies not reacting to the reward at all: they are
+fixed heuristics, so the bonus only re-weights behaviour already chosen.
+
+Two consequences, one methodological and one a caution about 3.27's own choice.
+
+1. **The gate cannot screen reward parameters.** It measures TASK STRUCTURE. Any reward knob --
+   bonus, shaping, decay -- can only rescale the score of policies that were going to act the
+   same way regardless. Reward tuning can only be settled by training. (3.31 hit this again
+   with `--decay`, which produced byte-identical behaviour.)
+2. **The ratio table alone would have chosen a LOWER bonus.** Taking both ratios together, 50
+   (1.89x / 1.66x) is better balanced than 150 (2.05x / 1.45x), and the bonus-25 row above
+   (1.83x / 1.79x) better still. The case for 150 rests entirely on the last column -- the
+   delivery term's SHARE of return -- on the argument that a contrast the learner cannot
+   perceive is worth nothing. That argument still looks right, but it is a different criterion
+   from the one the table ranks, and the two point opposite ways. Worth stating plainly rather
+   than discovering later.
+
 
 ### 3.28 Heterogeneous agent strengths RELIEVE the scarcity that v4's structure depends on
 
