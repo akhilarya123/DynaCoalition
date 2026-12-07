@@ -236,3 +236,13 @@ experiments/**/*.pt
 experiments/**/videos/
 experiments/**/eval/
 figures/replay/*.gif
+
+# Run data persistence (see scripts/archive_run.sh).
+#   experiments/  = live run-roots. Heavy: checkpoints/, eval/, *.pt stay ignored
+#                   above. Reboot-proof only because they are on /home (3.32).
+#   results/      = TRACKED snapshots of metrics.csv + summary.json + config.yaml.
+#                   ~20 KB a run, and the whole scientific record. Committed so a
+#                   reboot, a disk, or a wiped venv cannot take the numbers again.
+!results/
+!results/**/*.log
+results/.last_sync

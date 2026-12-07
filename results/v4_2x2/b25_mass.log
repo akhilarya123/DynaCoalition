@@ -1,0 +1,4 @@
+[dc] qmix_n6_s0 -> /home/abhis/DynaCoalition/experiments/v4_2x2/b25_mass/qmix_n6_s0  (device=cpu, envs=64)
+[dc] qmix_n6_s0 -> /home/abhis/DynaCoalition/experiments/v4_2x2/b25_mass/qmix_n6_s0  (device=cpu, envs=64)
+[dc] resumed from /home/abhis/DynaCoalition/experiments/v4_2x2/b25_mass/qmix_n6_s0/checkpoints/latest.pt at 665,600 env steps
+[dc] done: 4019200 env steps in 13909.2s of training
