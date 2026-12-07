@@ -2033,3 +2033,51 @@ inside the worktree is safe. Only uncommitted work and run outputs were lost.
 > clearable at any time; it was the wrong home for 10-hour runs and for a worktree holding
 > uncommitted source. Commit branch work as soon as its tests pass, rather than at the end of a
 > session.
+
+### 3.33 v5 FAILS the gate at every (M,T): longer episodes make the SWARM optimal
+
+3.31 found v5 worse than v4 and blamed the episode length -- at T=400 the best policy completed
+only 0.40 of the set, so sequencing never happened. That diagnosis was tested by sweeping
+M in {4,6} x T in {400,800,1200,1600}, no respawn, bonus 150, mass reward, 128 episodes.
+The rebuilt gate first reproduced v4 exactly (547.6/267.0 = 2.05x), so these are comparable.
+
+| M | T | assign/partition | **assign/swarm** | completion (assign) |
+|---|---|---|---|---|
+| 4 | 400 | 2.25x | **1.29x** | 0.47 |
+| 4 | 800 | 2.52x | **1.07x** | 0.68 |
+| 4 | 1200 | 2.53x | **0.90x** | 0.72 |
+| 4 | 1600 | **2.62x** | **0.86x** | 0.75 |
+| 6 | 400 | 1.37x | 1.38x | 0.40 |
+| 6 | 800 | 1.40x | 1.07x | 0.54 |
+| 6 | 1200 | 1.50x | 0.92x | 0.63 |
+| 6 | 1600 | 1.54x | 0.82x | 0.66 |
+| **v4 (respawn, reference)** | 400 | 2.05x | **1.45x** | n/a |
+
+**The episode-length diagnosis was half right and the conclusion is still no.** Raising T does
+exactly what 3.31 predicted to the membership contrast: `assign/partition` climbs from 2.25x to
+2.62x at M=4, beating v4. But it simultaneously destroys the other column. **`assign/swarm`
+falls below 1.0 -- a completely group-blind swarm BEATS the mass-aware assignment** at every
+T >= 1200, reaching 0.82x at M=6/T=1600. `serial` overtakes `assign` too (867 vs 762 at
+M=4/T=1600).
+
+**Why, and it generalises 3.27's trade-off into a wall.** Six agents always clear any single
+breakaway threshold, so moving the whole fleet through packages one at a time always works;
+splitting only risks stranding a crew. Time is what makes that strategy affordable. A long
+episode with a finite set is precisely the regime where "do everything serially with everyone"
+is near-optimal -- and it requires no coalition structure whatsoever. Every increment of T buys
+membership contrast at the cost of the thing that makes coordination necessary at all.
+
+> **Rule, stronger than 3.28's.** Making the task "harder" by adding time or packages is
+> self-defeating. Scarcity of TIME is what forces concurrency; scarcity of AGENTS is what forces
+> correct assignment. v5 relaxed the first to sharpen the second, and the first turns out to
+> dominate. A useful task needs the episode SHORT enough that serial execution cannot finish.
+
+**Verdict: do not train v5.** It fails the go/no-go -- the requirement was beating v4 on
+`assign/partition` *while* keeping a healthy swarm margin, and no (M,T) does both. **v4 remains
+the best task we have**, and has the best swarm margin of anything measured (1.45x). The
+closest v5 contender, M=4/T=400, is v4-without-respawn: better membership contrast (2.25x vs
+2.05x) but a worse swarm margin (1.29x vs 1.45x), which is not a trade worth days of compute.
+
+**Cost of this finding: about two hours**, against the several days a v5 ladder would have cost
+(T=1600 quarters the episodes per env-step budget, so arms would need 8-16M steps). This is the
+gate working exactly as intended, for the third time (3.28, 3.31, 3.33).
