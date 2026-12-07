@@ -1600,6 +1600,38 @@ project (3.21, 3.22, 3.24) that an early or unchecked read gave a false answer.
 **Remaining caveat.** Single seed throughout. The convergence is clear enough to survive that, but
 the ~2x architectural claim needs seeds before it goes in a report.
 
+**ADDENDUM: the 4M completion, and the surviving record.** `full` and `detached` both ran to
+completion (`done: 4019200 env steps`, 10h15m and 10h7m). `oracle` and `uniform_s`, resumed
+from checkpoints after being stopped at ~1.7M, reached 3.48M and 3.53M before the 2026-12-06
+reboot (3.32). **The raw metrics.csv and checkpoints for all four were in `/tmp` and are gone.**
+The committed `experiments/coalition_env/{full,detached}_n6_s0/metrics.csv` on `env-coalition`
+stop at **1,510,400** steps -- that is the budget-matched snapshot, not the completed run. So
+the numbers below are the only surviving record of the 4M result.
+
+Mean of the last 4 evaluations:
+
+| arm | @1.66M (budget-matched) | final step | final |
+|---|---|---|---|
+| `oracle` (ground truth S) | 3.50 (ret 445) | 3,480,000 | 3.92 - 4.11 |
+| `uniform_s` (constant S) | 3.30 (ret 381) | 3,530,000 | 3.78 - 4.08 |
+| `full` (learned, TD) | 2.70 (ret 383) | **4,019,200** | 3.58 (ret 439) |
+| `detached` (learned, sg) | 3.23 (ret 402) | **4,019,200** | 4.08 (ret 471) |
+
+Two things this changes in how the section above should be read.
+
+1. **The conclusion is unchanged and slightly firmer.** At the matched budget `full` is the
+   SLOWEST arm (2.70); run to completion it lands with the others. All four sit in 3.58-4.11.
+   Ground truth still does not beat the constant matrix.
+2. **CORRECTION to an earlier reading in this section.** Deliveries are NOT capped at 4.
+   Packages respawn, so a package can be delivered repeatedly within an episode -- `oracle`
+   read 4.11 and `uniform_s` 4.08, both above M. Earlier commentary treating ~3.9 as "a
+   rounding error from a perfect episode" and the oscillation as noise against a hard ceiling
+   was wrong. These are THROUGHPUT numbers, not completion rates. The shared plateau is a
+   genuine plateau rather than four arms clipped at a cap, but it also means the `full` 3.58 /
+   `detached` 4.08 spread is not cap-compressed and cannot be dismissed on that basis. It is
+   still inside each arm's own oscillation band at n = 1, which is the honest reason to not
+   read anything into it.
+
 ### 3.27 v3 is saturated by flat QMIX under a COUNT reward; the mass-weighted reward is required
 
 v3 qmix ran the full 4M: **last-5 mean 2.10, plateaued** (2.38 1.75 2.44 2.19 2.12 2.25 2.00 1.94).
