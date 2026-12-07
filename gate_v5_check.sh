@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Replicate 3.33's v4 reference and screen the untested T=600 cell.
-# ALL THREE of --masses, --mass-reward and --cap must be passed explicitly:
-# coalition_gate.py takes --env but silently substitutes its own defaults for
-# package_mass and package_max_speed, and FORCES delivery_bonus_mass_scaled to
-# args.mass_reward (False) regardless of the yaml.  See gate.py:324.
+# Replicate 3.33's v4 reference and screen the T=600 cell.
+#
+# The explicit --masses/--mass-reward/--stiction below are now REDUNDANT: since
+# 977570f the gate reads all of them from --env. They are kept deliberately, so
+# this script reproduces 3.33's sweep byte-for-byte under either gate version.
+# Check the ENFORCED: line in the output -- it reports the physics actually
+# simulated, which is what four wrong runs on 2026-12-07 failed to notice.
 set -u -o pipefail
 cd /home/abhis/dc-env
 export PYTHONPATH=/home/abhis/dc-env/src
