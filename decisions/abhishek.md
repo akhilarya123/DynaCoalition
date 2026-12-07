@@ -1857,3 +1857,65 @@ unmeasured lever is the thread split -- all runs use `OMP_NUM_THREADS=4`, and no
 whether 2 threads x 8 arms beats 4 threads x 4 arms in aggregate. That needs no code change and
 no re-baselining (`num_envs` stays 64, so every existing result stays comparable), and it is a
 ~15 minute test. Do that before any further infrastructure work.
+
+### 3.31 v5 screened on the gate: WORSE than v4, and the episode is far too short
+
+v5 (3.29) was implemented and screened. **The implementation was then lost** -- it lived in the
+`/tmp` worktree and the machine rebooted before it was committed. The numbers below are the
+surviving record. Re-implementing is ~45 minutes against 3.29 plus the corrections here.
+
+**Controls first, both passed.** The regression row (v4, respawn ON) reproduced 3.27 exactly --
+assign 547.6 vs partition 267.0 = **2.05x**, assign/swarm 1.45x -- so the no-respawn changes did
+not disturb the existing path. The homogeneous control read `count +0.00  MASS +0.00` exactly,
+as 3.24 requires.
+
+**v5 measured.** N=6, M=6, masses `[1.5,1.5,3,3,4.5,4.5]`, crews `[1,1,2,2,3,3]` (demand 12 vs
+supply 6, i.e. 2x oversubscribed against v4's 1.5x), 400 steps, 128 episodes, bonus 150, mass
+reward, cap 0.06:
+
+| | assign | partition | swarm | dribble | serial |
+|---|---|---|---|---|---|
+| deliveries | 2.38 | 1.95 | 1.84 | 1.87 | 0.84 |
+| return | 542.8 | 396.8 | 393.6 | 395.1 | 281.1 |
+| mass deliv | 6.04 | 4.43 | 5.43 | 4.57 | 3.63 |
+| completion | 0.40 | 0.33 | 0.31 | 0.31 | 0.14 |
+| makespan | 259 | 213 | 258 | 237 | 171 |
+
+**v5 is WORSE than v4 on both numbers that matter:** assign/partition **1.37x** (v4: 2.05x), and
+`assign - partition` on MASS **+1.61** (v4: +4.07). assign/swarm 1.38x (v4: 1.45x). Doubling the
+oversubscription did not help. `serial` is far behind everything, so at least "splitting beats
+not splitting" survives -- that part of the design works.
+
+**Why, almost certainly: the episode is far too short.** Best-case completion is 0.40 -- the
+strongest policy delivers 2.4 of 6 packages in 400 steps and the episode ends. The entire
+premise of v5 is SEQUENCING (form a crew, finish, dissolve, re-form), and at T=400 with six
+packages the run ends while the team is still on its first or second. The finite set never
+becomes finite in practice; it just looks like v4 with more packages to choose among, and more
+packages gives the BLIND policy more chances to pick a deliverable one by accident -- which is
+exactly what the shrinking contrast shows. 3.29 guessed T=600; that was also too low. The next
+screen should be T=1200-1600, chosen so `assign` reaches completion ~1.0, and only then is the
+assign-vs-partition contrast measuring what v5 was designed to measure.
+
+> **CORRECTION to 3.29, which claimed the gate could settle the decay floor `f`.** It cannot.
+> Running v5 with `--decay 0.4` produced *byte-identical* deliveries, completion and makespan;
+> only the returns rescaled (542.8 -> 445.7). The gate's policies are fixed heuristics that do
+> not read the reward, so ANY reward parameter -- decay, bonus, shaping -- can only re-weight
+> behaviour that was already chosen. This is the same blind spot found in the bonus sweep
+> (3.27 addendum). **The gate screens TASK STRUCTURE, never REWARD TUNING.** Reward parameters
+> can only be screened by training.
+
+**A second 3.29 correction.** It claimed `assign` "picks an affordable subset ONCE" and had to
+be rewritten as a scheduler. False: `run()` calls the policy every timestep, so `_targets`
+already re-plans continuously from current positions. What no-respawn actually needs is masking
+retired packages out of the ordering -- much smaller.
+
+**Three traps found while implementing, all worth keeping for the re-implementation.**
+1. The shaping windfall 3.29 predicted is real: parking is a teleport, so both sides of the
+   potential must be ZEROED for an inactive package. Freezing is not enough -- with
+   `shaping_gamma < 1` a frozen-but-nonzero term drips `(1-g)*shaping_k` every step forever.
+2. Stiction drags retired packages back. A package parked on an earlier step has crew 0 < need
+   and `just_delivered` False, so without an `active` guard it takes the revert path every step
+   for the rest of the episode. Same family as the 365-deliveries bug.
+3. Park at ~3 semidims, not 10. Parked coordinates enter the state vector raw, and feeding a
+   network values an order of magnitude outside its training range invites trouble. 3x is
+   already unreachable since agents are clamped to +/-1 semidim.
