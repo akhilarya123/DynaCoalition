@@ -2081,3 +2081,62 @@ closest v5 contender, M=4/T=400, is v4-without-respawn: better membership contra
 **Cost of this finding: about two hours**, against the several days a v5 ladder would have cost
 (T=1600 quarters the episodes per env-step budget, so arms would need 8-16M steps). This is the
 gate working exactly as intended, for the third time (3.28, 3.31, 3.33).
+
+### 3.34 The decay reward does not rescue v5 -- and the gate was silently unconfigured
+
+Two findings from 2026-12-07, one methodological and one that closes v5.
+
+**(a) coalition_gate.py accepted `--env` and ignored most of it.** Four physics settings came
+from gate defaults, not the yaml: `package_mass`, `package_max_speed`,
+`delivery_bonus_mass_scaled` (FORCED to `args.mass_reward`, i.e. False) and
+`package_stiction_crew` (`None` -- *no hard crew threshold at all*). The header printed `needs`,
+derived from mass alone and display-only, so a flagless run announced
+
+    masses [1.5, 3.0, 4.5, 4.5]  ->  crews needed [1, 2, 3, 3]
+
+while `STIC` was `None` and no crew was ever required. Four wrong-but-plausible screens resulted
+before the cause was found. Fixed in `977570f`: each falls back to the yaml, flags still
+override, and a new `ENFORCED:` line prints the RESOLVED physics. Acceptance: `--env v4.yaml`
+with no flags now gives 2.05x/1.45x (was 0.88x/1.66x).
+
+**No recorded result changes.** 3.27 and 3.33 passed the flags explicitly, which is why 3.33
+replicated *exactly* once they were restored: 547.6/267.0 = 2.05x, and the v5 T=400 row came
+back byte-identical to the surviving `sweep_M4_T400.txt` (474.3/210.4/366.5/354.2/297.7).
+
+**(b) The decay reward, screened at last.** The time-decaying delivery bonus was Abhishek's
+proposal; the env code and 14 tests existed since `67fe390` but 3.33's sweep never used it.
+A delivery pays `f + (1-f)*(1 - t/T)`; f=1.0 is no decay. No respawn, bonus 150, mass, 128 eps.
+
+| T | floor | assign/partition | assign/swarm | makespan (assign) |
+|---|---|---|---|---|
+| 400 | 1.0 | 2.25x | 1.29x | 242 |
+| 400 | 0.5 | 2.16x | 1.32x | 242 |
+| 400 | 0.25 | 2.10x | 1.33x | 242 |
+| 400 | 0.0 | 2.04x | **1.35x** | 242 |
+| 600 | 1.0 | 2.38x | 1.17x | 354 |
+| 600 | 0.5 | 2.28x | 1.18x | 354 |
+| 600 | 0.25 | 2.23x | 1.18x | 354 |
+| 600 | 0.0 | 2.16x | 1.18x | 354 |
+| **v4 (respawn, T=400)** | — | **2.05x** | **1.45x** | n/a |
+
+**NO CELL BEATS v4 ON BOTH AXES.** Decay slides along the same trade-off rather than lifting it:
+every step of decay buys swarm margin by spending membership contrast. The best margin it can
+reach, 1.35x at T=400/f=0.0, has simultaneously surrendered the contrast advantage that was v5's
+entire reason to exist (2.04x vs v4's 2.05x). At T=600 it does not even do that -- the margin is
+pinned at 1.17-1.18x across the whole range.
+
+**Why, and it is visible in one column: makespan does not move.** 242 at T=400 and 354 at T=600
+for *every* floor. Decay re-prices trajectories it cannot change. It punishes LATENESS, but the
+swarm is not late -- at T=600 `swarm`'s makespan is 405 against `assign`'s 354, a margin far too
+small for a multiplier applied to both to flip the ordering. To beat a group-blind blob you need
+a task where the blob *cannot finish*, not one where it finishes slightly later and is fined.
+
+> **Corollary to 3.33's rule.** Reward shaping cannot manufacture coalition structure that the
+> TASK does not contain. 3.27 established the gate cannot screen reward parameters; this is the
+> converse and the sharper statement -- a reward parameter cannot rescue a task the gate rejects.
+> Both of v5's levers (episode length, 3.33; delivery decay, here) move along the contrast/margin
+> frontier. Moving the frontier needs a change to the physics or the geometry.
+
+**v5 is closed.** Every element of the design has now been screened: no respawn (3.33), finite
+set with M and T swept (3.33), short episodes T=400/600 (3.33 + here), and time decay (here).
+v4 remains the best task measured, and has the best swarm margin of anything: 1.45x.
