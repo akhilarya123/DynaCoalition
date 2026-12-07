@@ -53,6 +53,10 @@ p.add_argument("--masses", type=float, nargs="+", default=None,
                help="per-package masses; one value = homogeneous. Default: sweep a few sets.")
 p.add_argument("--strengths", type=float, nargs="+", default=None,
                help="per-agent u_multiplier; one value = identical agents")
+p.add_argument("--no-respawn", action="store_true",
+               help="v5: a delivered package leaves play for good (finite set)")
+p.add_argument("--decay", type=float, default=None,
+               help="v5: delivery bonus decays to this FLOOR by the end of the episode")
 p.add_argument("--collision", type=float, nargs="+", default=[0.0],
                help="collision_penalty values to score (reward-only lever)")
 p.add_argument("--steps", type=int, default=None, help="override episode_limit")
@@ -163,6 +167,22 @@ def _fill(agent_pos, pkg_pos, chosen, req, blind):
     return idx
 
 
+ACTIVE = None          # (E,M) bool, refreshed each step by run()
+MAKESPAN = None        # (E,) step index of the most recent delivery
+
+
+def _mask_dead(score):
+    """Push retired packages to the back of any ordering.
+
+    A parked package sits 3 semidims out, so argmin-on-distance avoids it for
+    free -- but _targets takes order[:, :keep], which can still reach one once
+    `keep` exceeds the number remaining. Mask explicitly, do not rely on geometry.
+    """
+    if ACTIVE is None:
+        return score
+    return torch.where(ACTIVE, score, torch.full_like(score, INF))
+
+
 def _targets(data, blind):
     agent_pos, pkg_pos, goal = parse(data["state"])
     mvec = torch.tensor(MASSES, dtype=torch.float)                    # (M,) the TRUE masses
@@ -180,7 +200,7 @@ def _targets(data, blind):
     req = FR * seen                                     # (M,) force the policy BELIEVES is needed
     dist = (pkg_pos - goal[:, None, :]).norm(dim=-1)                  # (E,M)
     cheap = req[None, :] / max(float(SVEC.max()), 1e-8)               # agents needed if all strong
-    order = (cheap * 1000 + dist).argsort(dim=1)
+    order = _mask_dead(cheap * 1000 + dist).argsort(dim=1)
     if STIC is not None:
         # Under stiction the breakaway crew IS the physical requirement, so a
         # mass-aware policy sizes each crew to it. A blind policy only knows the
@@ -222,20 +242,40 @@ def partition(data):
 
 def swarm(data):
     agent_pos, pkg_pos, goal = parse(data["state"])
-    tgt = (pkg_pos - goal[:, None, :]).norm(dim=-1).argmin(-1)
+    tgt = _mask_dead((pkg_pos - goal[:, None, :]).norm(dim=-1)).argmin(-1)
     return push(agent_pos, gather_pkg(pkg_pos, tgt[:, None].expand(-1, N)), goal)
 
 
 def dribble(data):
     agent_pos, pkg_pos, goal = parse(data["state"])
     d = (agent_pos[:, :, None, :] - pkg_pos[:, None, :, :]).norm(dim=-1)
+    if ACTIVE is not None:
+        d = torch.where(ACTIVE[:, None, :].expand_as(d), d, torch.full_like(d, INF))
     return push(agent_pos, gather_pkg(pkg_pos, d.argmin(-1)), goal)
 
 
+def serial(data):
+    """All N agents on ONE package at a time, heaviest first.
+
+    The honest floor for "does splitting beat not splitting". Under a decayed
+    reward, finishing packages one at a time with the whole fleet may simply win,
+    and if it does the v5 design is dead for the price of a gate run. `swarm` is
+    not a substitute: it targets the package nearest the GOAL and never considers
+    mass, so it says nothing about ordering by weight.
+    """
+    agent_pos, pkg_pos, goal = parse(data["state"])
+    mvec = torch.tensor(MASSES, dtype=torch.float).expand(pkg_pos.shape[0], -1)
+    tgt = _mask_dead(-mvec).argmin(-1)
+    return push(agent_pos, gather_pkg(pkg_pos, tgt[:, None].expand(-1, N)), goal)
+
+
 def run(pol, **over):
+    global ACTIVE, MAKESPAN
     over = {**over, "agent_u_multiplier": STRENGTHS}
     env = TransportEnv(spec, num_envs=E, device="cpu", seed=0, **{**PHYS, **over})
     data = env.reset()
+    ACTIVE = torch.ones(E, M, dtype=torch.bool)
+    MAKESPAN = torch.zeros(E)
     total = torch.zeros(E)
     # Mass-weighted deliveries: under a count-based reward every package is worth
     # 1, so a heavy package is a TRAP (same payoff, far more agent-seconds). This
@@ -243,12 +283,19 @@ def run(pol, **over):
     # mass-weighted reward would pay. delivered_mask is (E,M) for THIS step.
     mvec = torch.tensor(MASSES, dtype=torch.float)
     mass_del = torch.zeros(E)
-    for _ in range(T):
+    for t in range(T):
         data, r, d, info = env.step(pol(data))
         total += r.reshape(E, -1)[:, 0].float() if r.ndim > 1 else r.float()
-        mass_del += (info["delivered_mask"].float() * mvec).sum(-1)
+        hit = info["delivered_mask"]
+        mass_del += (hit.float() * mvec).sum(-1)
+        MAKESPAN = torch.where(hit.any(-1), torch.full_like(MAKESPAN, float(t)), MAKESPAN)
+        ACTIVE = info.get("active", ACTIVE)
+    # completion: fraction of the package SET delivered. Under respawn a package
+    # can be delivered repeatedly, so raw counts are THROUGHPUT, not completion --
+    # clamp so the two readings can never be confused.
+    done_frac = float((info["delivered_total"].float() / M).clamp(max=1.0).mean())
     return (float(info["delivered_total"].float().mean()), float(total.mean()),
-            float(mass_del.mean()))
+            float(mass_del.mean()), done_frac, float(MAKESPAN.mean()))
 
 
 SETS = ([args.masses] if args.masses else
@@ -257,7 +304,8 @@ SETS = ([args.masses] if args.masses else
 print(f"{args.env}: N={N}, M={M}, {T}-step episodes, {E} parallel envs")
 print(f"agent strengths {STRENGTHS}  (mean {U:.2f})")
 print(f"a package moves once summed crew strength > {FR}*mass\n")
-POLS = [("assign", assign), ("partition", partition), ("swarm", swarm), ("dribble", dribble)]
+POLS = [("assign", assign), ("partition", partition), ("swarm", swarm),
+        ("dribble", dribble), ("serial", serial)]
 for masses in SETS:
     MASSES = list(masses) + [masses[-1]] * (M - len(masses))
     MASSES = MASSES[:M]
@@ -274,6 +322,8 @@ for masses in SETS:
           res = {n: run(f, package_mass=MASSES, collision_penalty=coll,
                         package_max_speed=cap, package_stiction_crew=STIC,
                         delivery_bonus_mass_scaled=args.mass_reward,
+                        package_respawn=not args.no_respawn,
+                        **({"delivery_decay_floor": args.decay} if args.decay is not None else {}),
                         **({"delivery_bonus": args.bonus} if args.bonus else {}),
                         **({"shaping_factor": args.shaping} if args.shaping is not None else {}))
                  for n, f in POLS}
@@ -282,9 +332,16 @@ for masses in SETS:
           print(f"{'':<24}deliveries" + "".join(f"{res[n][0]:>12.2f}" for n, _ in POLS))
           print(f"{'':<24}return    " + "".join(f"{res[n][1]:>12.1f}" for n, _ in POLS))
           print(f"{'':<24}mass deliv" + "".join(f"{res[n][2]:>12.2f}" for n, _ in POLS))
+          if args.no_respawn:
+              print(f"{'':<24}completion" + "".join(f"{res[n][3]:>12.2f}" for n, _ in POLS))
+              print(f"{'':<24}makespan  " + "".join(f"{res[n][4]:>12.0f}" for n, _ in POLS))
           a_p = res["assign"][2] - res["partition"][2]
           print(f"{'':<24}assign - partition:  count {res['assign'][0] - res['partition'][0]:+.2f}"
                 f"   MASS {a_p:+.2f}")
+          ap_ratio = res["assign"][1] / (res["partition"][1] or 1e-9)
+          print(f"{'':<24}assign / partition = {ap_ratio:.2f}x"
+                f"   (v4 reference: 2.05x)   assign / swarm = "
+                f"{res['assign'][1] / (res['swarm'][1] or 1e-9):.2f}x")
           sw = res["swarm"][0] or 1e-9
           print(f"{'':<24}partition / swarm = {res['partition'][0] / sw:.2f}x"
                 f"   partition / dribble = {res['partition'][0] / (res['dribble'][0] or 1e-9):.2f}x")
