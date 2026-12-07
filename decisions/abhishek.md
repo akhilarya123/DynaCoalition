@@ -1698,6 +1698,38 @@ Two consequences, one methodological and one a caution about 3.27's own choice.
    than discovering later.
 
 
+**ADDENDUM: what the v4 training run actually did before it was lost.** The flat-QMIX probe on
+v4 (seed 0, 64 envs, 4M budget) reached 3.17M before the 2026-12-06 reboot (3.32). Its outputs
+were in `/tmp` and are gone; this is the surviving record, budget-matched against the v3 probe:
+
+| step | v3 (bonus 25, COUNT) | v4 (bonus 150, MASS) |
+|---|---|---|
+| 0.5M | 0.00 deliv / ret -6 | 0.19 / +35 |
+| 1.0M | 0.12 / +66 | 0.19 / +78 |
+| 1.1M | 0.12 / +69 | **0.44 / +86** |
+| 1.5M | 0.50 / +91 | 0.19 / +69 |
+| 1.7M | **1.19 / +130** | 0.00 / +11 |
+| 1.9M | 0.88 / +164 | 0.12 / +38 |
+| 2.2M - 3.0M | (climbing to ~2.1) | 0.05 - 0.15, ret 22 - 56 |
+| 3.17M | - | 0.24 / +73 |
+
+**v4 went backwards exactly where v3 took off.** Return standard deviation FELL alongside the
+mean (110 -> 74 -> 53), so this is not divergence: the value function is not blowing up, the
+policy is settling into doing less. That is the signature of the passive local optimum (3.6),
+not instability.
+
+**This is unattributable as it stands, which is a design error in v4.** v4 changed TWO things
+from v3 at once -- bonus 25 -> 150 AND count -> mass -- so a collapse cannot be assigned to
+either. Nor can it be separated from seed variance: n = 1, and the two runs are not paired in
+any meaningful sense since a different reward scale produces a different trajectory from the
+same seed. The fix is the 2x2 (`experiments/v4_2x2/`): `b150_mass` (the lost reference),
+`b150_count` (magnitude alone), `b25_mass` (weighting alone), against v3 as the `b25_count`
+corner.
+
+**This also gates v5.** v5 (3.29) is specified with bonus 150 + mass reward. If that PAIR is
+what breaks learning, v5 inherits the defect before it starts, and the 2x2 is the cheapest way
+to find out -- hours rather than the days a v5 ladder would cost.
+
 ### 3.28 Heterogeneous agent strengths RELIEVE the scarcity that v4's structure depends on
 
 v4 is now built (`configs/env/transport_coalition_v4.yaml` on `env-coalition`: v3 plus
