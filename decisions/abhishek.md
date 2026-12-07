@@ -1919,3 +1919,24 @@ retired packages out of the ordering -- much smaller.
 3. Park at ~3 semidims, not 10. Parked coordinates enter the state vector raw, and feeding a
    network values an order of magnitude outside its training range invites trouble. 3x is
    already unreachable since agents are clamped to +/-1 semidim.
+
+### 3.32 OPERATIONAL: run outputs must not live in /tmp
+
+The machine rebooted on 2026-12-06 at ~18:07 and took everything in `/tmp` with it. Lost:
+
+* every training run in flight -- v4 qmix seed 0 (3.17M/4M), v4 qmix seed 1 (0.41M/4M), and the
+  v2 ladder resumes `oracle` (3.48M/4M) and `uniform_s` (3.53M/4M), **including their
+  checkpoints**, so none of them can be resumed; they restart from zero;
+* the completed-run artefacts for probe_v2, probe_v3 and the finished `full`/`detached` v2 arms
+  -- the metrics.csv and checkpoints, though every NUMBER is preserved in 3.26-3.27 and the
+  corrected GIFs live in `figures/replay_probe/` on /home;
+* the `env-coalition` worktree, and with it the uncommitted v5 implementation (3.31).
+
+Commits survived: a git worktree stores objects in the MAIN repo's `.git`, so every commit made
+inside the worktree is safe. Only uncommitted work and run outputs were lost.
+
+> **Rule.** `--run-root` must point somewhere durable (`experiments/` or `~/dc-runs/`), never at
+> the scratchpad. The scratchpad is correct for scripts and intermediates and is documented as
+> clearable at any time; it was the wrong home for 10-hour runs and for a worktree holding
+> uncommitted source. Commit branch work as soon as its tests pass, rather than at the end of a
+> session.
