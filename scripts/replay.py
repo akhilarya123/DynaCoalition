@@ -116,15 +116,42 @@ def main() -> None:
     grad = plt.get_cmap("tab10")
     colors = ["0.65"] + [grad(i % 10) for i in range(max(1, k1 - 1))]
 
+    # Packages are the SAME physical size but different mass, so weight is shown
+    # by shade (darker = heavier) and by the minimum crew printed on the box --
+    # never by drawing them bigger, which would misstate the collision geometry.
+    def _per_pkg(v, default):
+        if v is None:
+            return [default] * M
+        v = list(v) if isinstance(v, (list, tuple)) else [v] * M
+        return (v + [v[-1]] * M)[:M]
+
+    masses = _per_pkg(physics.get("package_mass"), 3.0)
+    crews = _per_pkg(physics.get("package_stiction_crew"), None)
+    lo, hi = min(masses), max(masses)
+    shade = plt.get_cmap("OrRd")
+    box_cols = [shade(0.45 + 0.45 * ((m - lo) / (hi - lo) if hi > lo else 0.5)) for m in masses]
+
     fig, ax = plt.subplots(figsize=(6.2, 6.4))
     lim = 1.0 + 2 * physics.get("agent_radius", 0.03) + 2 * half + 0.05
     ax.set_xlim(-lim, lim); ax.set_ylim(-lim, lim); ax.set_aspect("equal")
     ax.set_xticks([]); ax.set_yticks([])
     gcirc = plt.Circle((0, 0), physics.get("goal_radius", 0.15), color="lightgreen", zorder=0)
     ax.add_patch(gcirc)
-    boxes = [Rectangle((0, 0), 2 * half, 2 * half, color="firebrick", zorder=1) for _ in range(M)]
+    boxes = [Rectangle((0, 0), 2 * half, 2 * half, facecolor=box_cols[m],
+                       edgecolor="0.25", linewidth=0.8, zorder=1) for m in range(M)]
     for b in boxes:
         ax.add_patch(b)
+    crew_tags = [ax.text(0, 0, "" if crews[m] is None else str(int(crews[m])),
+                         ha="center", va="center", fontsize=11, fontweight="bold",
+                         color="white", zorder=2) for m in range(M)]
+    counter = ax.text(0.02, 0.975, "", transform=ax.transAxes, ha="left", va="top",
+                      fontsize=13, fontweight="bold", color="#191919", zorder=5)
+    # cumulative deliveries per timestep, from the rollout's own event log
+    _events = extras["deliveries"][idx]
+    _cum = np.zeros(T + 2, dtype=int)
+    for _t, _pkg in _events:
+        if 0 <= int(_t) <= T:
+            _cum[int(_t):] += 1
     dots = ax.scatter(apos[0, :, 0], apos[0, :, 1], s=120, zorder=3,
                       edgecolors="black", linewidths=0.7)
     title = ax.set_title("", fontsize=11)
@@ -136,6 +163,8 @@ def main() -> None:
                                     markeredgecolor="k", label=f"coalition {c}")
                              for c in range(1, k1)],
                   loc="upper left", bbox_to_anchor=(1.01, 1.0), frameon=False, fontsize=8)
+        ax.text(1.01, 0.42, "number on a box =\nrobots needed to\nmove it at all\n\ndarker = heavier",
+                transform=ax.transAxes, fontsize=8, va="top", color="0.25")
     fig.tight_layout()
 
     name = args.title or f"{cfg.get('algo', run.name)}  —  {run.name}"
@@ -144,11 +173,13 @@ def main() -> None:
         gcirc.center = (goal[t, 0], goal[t, 1])
         for m, b in enumerate(boxes):
             b.set_xy((ppos[t, m, 0] - half, ppos[t, m, 1] - half))
+            crew_tags[m].set_position((ppos[t, m, 0], ppos[t, m, 1]))
+        counter.set_text(f"delivered: {int(_cum[t])}")
         dots.set_offsets(apos[t])
         dots.set_facecolors([colors[max(0, slot[t, i])] if S is not None else "tab:blue"
                              for i in range(N)])
         title.set_text(f"{name}\nstep {t}/{T}   delivered this episode: {int(delivered[idx])}")
-        return [gcirc, *boxes, dots, title]
+        return [gcirc, *boxes, *crew_tags, counter, dots, title]
 
     out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
     gif = out / f"{args.name or run.name}_{args.pick}_ep{idx}.gif"

@@ -2140,3 +2140,161 @@ a task where the blob *cannot finish*, not one where it finishes slightly later 
 **v5 is closed.** Every element of the design has now been screened: no respawn (3.33), finite
 set with M and T swept (3.33), short episodes T=400/600 (3.33 + here), and time decay (here).
 v4 remains the best task measured, and has the best swarm margin of anything: 1.45x.
+
+### 3.35 The v4 ladder COMPLETES: five arms land within 0.22 deliveries, and the learned grouping collapses to one team
+
+All five arms on v4 @ `delivery_bonus: 25` + `delivery_bonus_mass_scaled`, seed 0, run to the
+same 4,019,200 steps. Mean of the last 8 evals:
+
+| arm | grouping information it is given | deliveries | return | ARI (late) |
+|---|---|---|---|---|
+| `uniform_s` | **none** -- constant 1/6 matrix | **2.34** | +264 | 0.135 |
+| `qmix` (flat) | no coalitions at all | 2.33 | +246 | -- |
+| `full` | learned, trained by the TD gradient | 2.20 | +253 | 0.180 |
+| `oracle` | **perfect** -- ground-truth contact labels | 2.16 | +245 | 1.000 |
+| `detached` | learned, structure losses only | 2.12 | +260 | 0.160 |
+
+**The registered question resolves as a wash.** `full` 2.20 vs `detached` 2.12 is inside eval
+noise -- `detached` read 2.62 an hour before the end and fell back to 2.12. This replicates 3.26
+on v2 (3.58 vs 4.08). EXPERIMENT_PLAN section 7's primary success criterion is not met on v4
+either.
+
+**The controls say something larger.** The total spread across arms ranging from zero
+information to ground truth to no coalitions at all is **0.22 deliveries**. `oracle` is an upper
+bound on what any contact-based membership provider can extract, and it finishes *below* a
+matrix containing no information. 3.17 and 3.26 now replicate on the hardest task we have.
+
+**ARI recovered post-hoc.** The v4 runs logged empty ARI columns, but `dump_records: true` saved
+`assignments`, `gt_coalitions` and `in_contact` for all 81 evals x 16 episodes
+(`scripts/v4_ari_posthoc.py`). Grouping quality **declines** over training in both learned arms:
+`full` 0.385 -> 0.180, `detached` 0.442 -> 0.160, against a no-information floor of 0.135 set by
+`uniform_s` (whose ARI is pure argmax tie-break noise). Training moves the memberships AWAY from
+the contact structure, not toward it. More budget does not fix this, and 3.26's logic applies:
+even if it did, `oracle` bounds what the fix would be worth.
+
+**The mechanism, finally visible.** `scripts/dump_S.py` pulls the real soft `S` out of each
+checkpoint. At 4M, one timestep:
+
+```
+oracle              full                      detached             uniform_s
+0 0 1 0 0 0        .12 .16 .09 .15 .25 .23   0 .33 .67 0 0 0      .17 x 6
+0 0 0 0 1 0        .17 .17 .11 .15 .21 .19   0 .33 .67 0 0 0      .17 x 6
+0 0 1 0 0 0        .50 .13 .06 .11 .11 .10   0 .33 .67 0 0 0      .17 x 6
+0 0 1 0 0 0        .06 .17 .09 .16 .27 .25   0 .33 .67 0 0 0      .17 x 6
+0 0 1 0 0 0        .04 .15 .09 .15 .31 .26   0 .33 .67 0 0 0      .17 x 6
+0 0 0 0 1 0        .05 .17 .10 .16 .27 .24   0 .33 .67 0 0 0      .17 x 6
+```
+
+`detached` has **six identical rows**. Note this corrects a reading taken from the logged
+`mean_max_membership` (~0.20): `detached` is not near-uniform, it is SHARP (max 0.67) and
+completely undifferentiated across robots. Sharpness without information. Counting distinct
+slots in use per timestep, excluding the background slot: `oracle` 2.40, `full` 1.35,
+`detached` 1.00. **Both learned arms collapse to a single grand coalition** -- which is exactly
+the swarm that 3.15 showed the physics rewards.
+
+**The parameter confound, measured.** Built both mixers against the real v4 spec (N=6, M=4, K=5,
+state 42, obs 28) and counted trainable parameters:
+
+| arm | agent | mixer | total | vs QMIX |
+|---|---|---|---|---|
+| `vdn` | 27,525 | 0 | 27,525 | 0.55x |
+| `qmix` | 27,525 | 22,849 | 50,374 | 1.00x |
+| `oracle` / `uniform_s` | 27,525 | 36,450 | 63,975 | **1.27x** |
+| `full` / `detached` | 27,525 | 67,624 | 95,149 | **1.89x** |
+
+CoalitionMix mixer: membership GNN 31,174 + `g` 15,680 + `g_bg` 11,040 + `w_head` 6,913 +
+`b` 2,817. **No width-matched QMIX has been run**, so 3.26's "~2x architectural win" on v2 stays
+confounded. The cleanest unconfounded statement is internal: `uniform_s` carries 1.27x and drops
+the entire 31K-parameter GNN, and matches or beats `full` on both task versions -- the membership
+network is paid for and returns nothing.
+
+**Were the curves converged?** No, and this is the honest caveat. OLS slope over the last 25% of
+each run, deliveries per 1M steps: `full` +0.71, `qmix` +0.65, `uniform_s` +0.46, `detached`
++0.29, `oracle` -0.08. Several arms were still climbing at 4M, so the LEVELS are a 4M snapshot,
+not an asymptote. The ORDERING is what the oracle control settles.
+
+### 3.36 VMAS `discovery` is the first task to beat v4 on BOTH gate axes
+
+The diagnosis from 3.28 and 3.33 is that our transport family makes extra robots FREE: once a
+crew clears the stiction threshold, over-committing costs nothing, so only group SIZE matters
+and a constant matrix gets size for free. What is missing is scarcity of ATTENTION -- a robot
+committed to package A must be permanently lost to package B.
+
+VMAS ships a scenario with exactly that property and we had not noticed: **`discovery`**
+(`vmas/scenarios/discovery.py`, 1.5.2). A target is collected only when `>= agents_per_target`
+robots are inside `covering_range` AT ONCE. The VMAS paper describes it as an adaptation of the
+Stick Pulling Experiment, which is a coalition-threshold task by construction.
+
+`scripts/discovery_gate.py` ports the three scripted policies to it. `assign` = fixed crews of
+exactly k, each to its own target; `partition` = one robot per target, crews never form;
+`swarm` = all N to the nearest target as one blob. `targets_respawn` forced False, so a collected
+target is gone and an ignored one is forfeited.
+
+| N | M | k | T | assign | partition | swarm | **a/p** | **a/s** |
+|---|---|---|---|---|---|---|---|---|
+| 6 | 12 | 2 | 60 | 10.09 | 2.38 | 6.12 | **4.25x** | **1.65x** |
+| 6 | 12 | 2 | 40 | 7.16 | 1.81 | 4.41 | 3.95x | 1.62x |
+| 6 | 8 | 2 | 60 | 7.28 | 1.91 | 5.00 | 3.82x | 1.46x |
+
+v4 -- the best task we have ever measured -- scores **2.05x / 1.45x**. `discovery` at
+N=6/M=12/k=2/T=60 doubles the membership contrast AND improves the swarm margin. It is the first
+candidate to improve on both axes at once, which 3.34 established no v5 variant could do.
+
+Ignore the k=3 rows in `results/discovery_gate_sweep.txt`: `partition` sends one robot per target
+and can never reach a 3-crew threshold, so it scores ~0.03 and `a/p` explodes meaninglessly. The
+honest k=3 reading is the swarm margin, 1.03-1.27, which is WORSE than k=2.
+
+**Two patches `discovery` needs before it is usable.** (1) The stock reward credits every robot
+inside the radius and then divides by a hardcoded 2, so 3 robots on a 2-crew target pay 1.5
+instead of 1.0 -- a residual swarm incentive. Make it a flat constant per covered target.
+(2) `targets_respawn=False`. A per-target `agents_per_target` list (1/2/3) would be the next
+step, and is where group IDENTITY starts to matter rather than group size.
+
+**Not started, and deliberately.** This is a gate result from scripted policies. 3.27 is the
+record of a task that passed the gate and was still unlearnable, so `discovery` needs a flat-QMIX
+learnability probe before it means anything. It also needs a `DiscoveryEnv` wrapper satisfying
+our `EnvSpec` and batch contracts -- the observations are 19-dim lidar, there is no goal zone,
+and the info keys differ. That is hours of work, not a config change.
+
+### 3.37 OPERATIONAL: the lightning-talk deck, and what Akhil needs to reproduce it
+
+`DynaCoalition Lightning Talk.pptx` is Akhil's deck edited in place (same theme, master and
+accent shapes), cut from 14 slides to 10, with every figure regenerated from the completed v4
+ladder. Speaker notes on all ten; spoken content is ~320s against a 300s limit.
+
+Build chain, all on `main`:
+
+| script | what it makes |
+|---|---|
+| `scripts/talk_figures.py` | the learning-curve and ARI figures |
+| `scripts/fig_S.py` | the real S matrices (needs `dump_S.py` output) |
+| `scripts/dump_S.py` | pulls soft `S` out of a checkpoint |
+| `scripts/v4_ari_posthoc.py` | ARI from the saved eval records |
+| `scripts/discovery_gate.py` | the `discovery` gate |
+| `scripts/build_talk_deck.py` | rewrites the pptx |
+| `scripts/add_speaker_notes.py` | speaker notes |
+| `scripts/preview_deck.py` | renders the pptx to PNGs (no LibreOffice on this box) |
+
+**The one thing that will trip Akhil up:** `scripts/dump_S.py`, `scripts/replay.py` and anything
+else that STEPS the v4 environment must run from the `env-coalition` worktree, because
+`package_stiction_crew`, per-package `package_mass` and `delivery_bonus_mass_scaled` are
+implemented there and not on `main`:
+
+```
+cd /home/abhis/dc-env && export PYTHONPATH=/home/abhis/dc-env/src
+/home/abhis/DynaCoalition/.venv/bin/python /home/abhis/DynaCoalition/scripts/replay.py ...
+```
+
+**Never `python -I`** -- it implies `-E`, drops `PYTHONPATH`, and silently loads `main`'s stock
+scenario. VMAS then warns `kwargs passed but not used` and crashes on the mass list. This cost
+two rounds of GIF rendering. Scripts that only READ artefacts (`v4_ari_posthoc.py`,
+`talk_figures.py`, `fig_S.py`, `discovery_gate.py`) run fine from `main`.
+
+`env-coalition` remains **unmerged** pending a decision together, which is why this hazard
+exists at all.
+
+**Renderer changes (`scripts/replay.py`).** Packages are physically identical in VMAS but differ
+in mass, so weight is shown by shade (darker = heavier) and by printing the minimum crew on each
+box -- never by drawing them bigger, which would misstate the collision geometry. Added a running
+delivery counter; the old caption printed the episode's FINAL total at every frame including
+frame 0.

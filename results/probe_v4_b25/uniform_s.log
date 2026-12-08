@@ -1,0 +1,2 @@
+[dc] uniform_s_n6_s0 -> /home/abhis/DynaCoalition/experiments/probe_v4_b25/uniform_s/uniform_s_n6_s0  (device=cpu, envs=64)
+[dc] done: 4019200 env steps in 28503.8s of training

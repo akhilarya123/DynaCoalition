@@ -156,6 +156,9 @@ activemq-data/
 .env
 .envrc
 .venv
+# ".venv" alone does not match ".venv-cuda"; a whole CUDA virtualenv was
+# staged once because of it.
+.venv*/
 # Anchored to the repo root on purpose: a bare "env/" also matched configs/env/,
 # so the tuned physics configs were silently never committed.
 /env/
@@ -246,3 +249,21 @@ figures/replay/*.gif
 !results/
 !results/**/*.log
 results/.last_sync
+
+# superseded first-pass v4 replays (regenerate with scripts/replay.py); figures/replay_v4b is the final set
+figures/replay_v4/
+# pptx preview renders, regenerate with scripts/preview_deck.py
+figures/preview/
+
+# Windows "mark of the web" alternate-data-stream files, created when a file is
+# copied in from the Windows side of WSL.
+*:Zone.Identifier
+
+# v1/v2-era physics-probe replays (~34 MB). Regenerable with scripts/replay.py,
+# superseded by figures/replay_v4b, and the NOCAP set is labelled invalid.
+figures/replay_probe/
+figures/replay_probe_2M/
+figures/replay_probe_NOCAP_invalid/
+
+# Office lock files (created while a document is open)
+~$*
