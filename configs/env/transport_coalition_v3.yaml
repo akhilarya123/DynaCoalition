@@ -1,0 +1,64 @@
+# COALITION-CRITICAL TRANSPORT v3 -- the first task where WHICH coalition matters.
+#
+# WHY v3 EXISTS. v2 made coalitions NECESSARY (partition beats swarm 1.79x) but
+# left them INTERCHANGEABLE: all four packages were mass 3.0, so any balanced
+# split is as good as any other by symmetry. A membership matrix never has to
+# encode "who with whom", only "make three groups of two" -- which a CONSTANT
+# matrix gets for free. That is the suspected cause of the 3.14-3.19 null, and
+# v2 did not fix it. Measured on the scripted gate, mass-aware assignment beat
+# mass-blind partition by exactly 0.00 on v2.
+#
+# WHAT CHANGED: static friction (package_stiction_crew).
+# VMAS ``linear_friction`` is KINETIC only -- it opposes motion but never a body
+# at rest -- which is why 3.21 found a lone agent creeps a heavy package home at
+# 0.005/step and the force threshold k*u > friction*mass never actually held.
+# With no hard threshold, a wrong-sized crew is merely SLOWER, so every
+# assignment eventually works and membership content cannot pay. Stiction makes
+# a too-small crew deliver NOTHING. Since equal-strength agents apply force in
+# proportion to their number, the breakaway force is exactly a MINIMUM CREW.
+#
+# Requirements are [1, 2, 3, 3] against N=6, so they do not fit (sum 9 > 6) and
+# no UNIFORM crew size works: pick 2 and the two heavy packages never move; pick
+# 3 and only two packages get served. The team must form crews of DIFFERENT
+# sizes and match them to the right packages. That is content a constant matrix
+# cannot express.
+#
+# Scripted gate, 128 episodes, cap 0.06, mass-weighted payoff:
+#
+#   config                      assign  partition  swarm  dribble  assign/part
+#   v2 (mass 3.0, no stiction)    9.80     9.80     5.48    7.38      1.00x
+#   v3 (stiction [1,2,3,3])       7.03     2.96     5.84    4.77      2.38x
+#
+# Reward is still COUNT-based (delivery_bonus per package). The gate shows the
+# mass-weighted payoff separates far better (+3.52 vs +0.73 on config B), so a
+# mass-weighted delivery_bonus is the obvious next lever if count proves too
+# weak -- under a count reward a heavy package is a trap, worth the same as a
+# light one for ~3x the agent-seconds.
+#
+# LEARNABILITY RISK: 3.6 found collision_penalty 0.01 made "never touch a
+# package" an inescapable local optimum. Stiction is a harder wall than that --
+# early random play may deliver literally zero and give no gradient at all.
+# This config is a PROBE until a qmix run shows it climbs off the floor.
+
+env:
+  target: dc.envs.transport:TransportEnv
+  n_agents: 6
+  n_packages: 4
+  obs_dim: 16            # 4 + 6k, k = obs_k_packages
+  state_dim: 42          # 4N + 4M + 2
+  x_dim: 7
+  n_actions: 5
+  episode_limit: 400
+  physics:
+    agent_shaping_factor: 1.0
+    obs_k_packages: 2
+    agent_u_multiplier: 2.0
+    package_mass: [1.5, 3.0, 4.5, 4.5]      # tracks the breakaway crew, so mass is a usable cue
+    package_stiction_crew: [1, 2, 3, 3]     # minimum crew to move AT ALL
+    package_friction: 0.93
+    package_max_speed: 0.06
+    shaping_factor: 100.0
+    delivery_bonus: 25.0
+    collision_penalty: 0.0
+
+k_slots: 5

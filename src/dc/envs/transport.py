@@ -102,6 +102,36 @@ def _make_scenario_class():
             self.goal_radius = kwargs.pop("goal_radius", 0.15)
             self.shaping_factor = kwargs.pop("shaping_factor", 100.0)
             self.delivery_bonus = kwargs.pop("delivery_bonus", 25.0)
+            # Pay per unit MASS delivered instead of per package. Under a count
+            # reward every package is worth the same +1, so a heavy one is a TRAP:
+            # same payoff for ~3x the agent-seconds, and the best policy is to
+            # ignore it. Measured on the scripted gate for v3 (3.25): mass-aware
+            # assignment beats mass-blind partition 2.38x on MASS delivered but
+            # only 1.58x on COUNT, and flat QMIX saturates the count ceiling
+            # (2.10 of 2.21). The coalition structure is only worth anything if
+            # the reward is denominated in the thing that makes packages differ.
+            # Normalised by the mean mass so delivery_bonus keeps its old scale.
+            self.delivery_bonus_mass_scaled = bool(
+                kwargs.pop("delivery_bonus_mass_scaled", False))
+            # v5 (3.29/3.31): a FINITE package set. With respawn the set is
+            # stationary and "go to the nearest package" is a complete strategy
+            # that never pays for ignoring anything -- respawn is a scarcity
+            # VALVE, and 3.28 established that scarcity is what makes membership
+            # content pay. With respawn off, ignoring a package forfeits its
+            # reward for good and the team must SEQUENCE: form a crew, deliver,
+            # dissolve, re-form. First task here where the correct S must CHANGE
+            # within an episode.
+            self.package_respawn = bool(kwargs.pop("package_respawn", True))
+            # Decayed delivery bonus: d(t) = floor + (1-floor)*(1 - t/T).
+            # The floor matters: at floor 0 a late delivery is worth ~nothing and
+            # abandoning the awkward package becomes optimal again, rebuilding the
+            # exact pathology no-respawn is meant to remove.
+            self.delivery_decay_floor = kwargs.pop("delivery_decay_floor", None)
+            if self.delivery_decay_floor is not None:
+                f = float(self.delivery_decay_floor)
+                if not 0.0 <= f <= 1.0:
+                    raise ContractError(f"delivery_decay_floor must be in [0,1], got {f}")
+                self.delivery_decay_floor = f
             self.collision_penalty = kwargs.pop("collision_penalty", 0.0)
             self.contact_threshold = kwargs.pop("contact_threshold", 0.02)
             # Coulomb-style kinetic friction on packages (VMAS ``linear_friction``,
@@ -109,6 +139,25 @@ def _make_scenario_class():
             # Gives a real "need >= theta pushers" threshold: motion needs
             # k * agent_u_multiplier > package_friction * package_mass.
             self.package_friction = kwargs.pop("package_friction", 0.93)
+            # Hard cap on package speed (VMAS ``max_speed``). This is the only
+            # physics route we have to a NON-MONOTONE payoff in crew size: once a
+            # crew is big enough to reach v_max, extra pushers add nothing, so
+            # surplus agents are wasted the way surplus damage is wasted to SMAC's
+            # overkill. None = uncapped. See 3.21.
+            self.package_max_speed = kwargs.pop("package_max_speed", None)
+            # STATIC friction (stiction). VMAS ``linear_friction`` is KINETIC only:
+            # it decelerates moving bodies but never opposes a body at rest, which
+            # is why 3.21 found a lone agent creeps a heavy package home at
+            # 0.005/step and the force threshold k*u > friction*mass never held.
+            # Real static friction needs applied force to exceed a breakaway value
+            # before anything moves at all. With equal-strength agents the applied
+            # force is proportional to the number of agents in contact, so stiction
+            # is exactly a MINIMUM CREW: below it the package does not move, period.
+            # That is what turns a wrong-sized crew from "slower" into "useless",
+            # which is the precondition for WHICH-coalition to matter. Scalar or
+            # per-package sequence; None = off (default), so this is inert unless
+            # a config asks for it.
+            self.package_stiction_crew = kwargs.pop("package_stiction_crew", None)
             self.obs_k = kwargs.pop("obs_k_packages", 2)
             env_seed = int(kwargs.pop("env_seed", 0))
             self.agent_shaping_factor = float(kwargs.pop("agent_shaping_factor", 0.0))
@@ -123,6 +172,57 @@ def _make_scenario_class():
             self.spawn_fallbacks = torch.zeros(batch_dim, device=device)  # packages the ring could not hold
             if self.n_packages < self.obs_k:
                 raise ContractError(f"need n_packages >= obs_k_packages ({self.obs_k})")
+
+            # package_mass is a scalar (every package identical) OR a per-package
+            # sequence. Heterogeneous masses make the crew size a package needs
+            # differ -- motion needs k * agent_u_multiplier > package_friction * mass
+            # -- so WHICH agents group with WHICH package starts to matter, not just
+            # how many groups there are. With identical packages any balanced split
+            # is as good as any other by symmetry, which is a problem for any method
+            # whose job is to learn the grouping.
+            if self.package_stiction_crew is None:
+                self.stiction_crews = None
+            elif isinstance(self.package_stiction_crew, (list, tuple)):
+                if len(self.package_stiction_crew) != self.n_packages:
+                    raise ContractError(
+                        f"package_stiction_crew has {len(self.package_stiction_crew)} "
+                        f"entries, need one per package (n_packages={self.n_packages})"
+                    )
+                self.stiction_crews = [int(c) for c in self.package_stiction_crew]
+            else:
+                self.stiction_crews = [int(self.package_stiction_crew)] * self.n_packages
+            if self.stiction_crews is not None and min(self.stiction_crews) < 0:
+                raise ContractError("package_stiction_crew entries must be >= 0")
+            if isinstance(self.package_mass, (list, tuple)):
+                if len(self.package_mass) != self.n_packages:
+                    raise ContractError(
+                        f"package_mass has {len(self.package_mass)} entries, "
+                        f"need one per package (n_packages={self.n_packages})"
+                    )
+                self.package_masses = [float(m) for m in self.package_mass]
+            else:
+                self.package_masses = [float(self.package_mass)] * self.n_packages
+            if any(m <= 0 for m in self.package_masses):
+                raise ContractError(f"package masses must be positive, got {self.package_masses}")
+
+            # agent_u_multiplier is a scalar (every agent identical) OR a per-agent
+            # sequence. This is the symmetry that matters most: with identical agents,
+            # agent i and agent j are interchangeable, so the grouping {1,2}|{3,4} is
+            # isomorphic to {1,3}|{2,4} and only the group SIZES carry information.
+            # Heterogeneous strengths make "put the two strong agents on the heavy
+            # package" a specific assignment that no constant matrix can express and
+            # that position alone does not determine.
+            if isinstance(self.agent_u_multiplier, (list, tuple)):
+                if len(self.agent_u_multiplier) != self.n_agents:
+                    raise ContractError(
+                        f"agent_u_multiplier has {len(self.agent_u_multiplier)} entries, "
+                        f"need one per agent (n_agents={self.n_agents})"
+                    )
+                self.agent_strengths = [float(u) for u in self.agent_u_multiplier]
+            else:
+                self.agent_strengths = [float(self.agent_u_multiplier)] * self.n_agents
+            if any(u <= 0 for u in self.agent_strengths):
+                raise ContractError(f"agent strengths must be positive, got {self.agent_strengths}")
 
             # The env's own random stream: layouts and respawns depend only on this
             # seed, never on how much of torch's global RNG the networks have used.
@@ -147,7 +247,7 @@ def _make_scenario_class():
                     Agent(
                         name=f"agent_{i}",
                         shape=Sphere(self.agent_radius),
-                        u_multiplier=self.agent_u_multiplier,
+                        u_multiplier=self.agent_strengths[i],
                     )
                 )
             self.goal = Landmark(
@@ -163,8 +263,9 @@ def _make_scenario_class():
                     name=f"package_{k}",
                     collide=True,
                     movable=True,
-                    mass=self.package_mass,
+                    mass=self.package_masses[k],
                     linear_friction=self.package_friction,
+                    max_speed=self.package_max_speed,
                     shape=Box(length=self.package_length, width=self.package_width),
                     color=Color.RED,
                 )
@@ -178,6 +279,11 @@ def _make_scenario_class():
             self.delivered_total = torch.zeros(e, device=device)
             self.delivered_now = torch.zeros(e, device=device)
             self.delivered_mask = torch.zeros(e, self.n_packages, dtype=torch.bool, device=device)
+            # active[k] goes False once package k is delivered and respawn is off.
+            # An inactive package is parked outside the arena and must be invisible
+            # to delivery detection, to shaping, and to contact labels.
+            self.active = torch.ones(e, self.n_packages, dtype=torch.bool, device=device)
+            self._step_t = torch.zeros(e, device=device)
             self._rew = torch.zeros(e, device=device)
             self._obs_all = torch.zeros(e, self.n_agents, obs_dim_for(self.obs_k), device=device)
             return world
@@ -250,6 +356,8 @@ def _make_scenario_class():
             self.delivered_total[sel] = 0.0
             self.delivered_now[sel] = 0.0
             self.delivered_mask[sel] = False
+            self.active[sel] = True
+            self._step_t[sel] = 0.0
             self._rew[sel] = 0.0
             self._refresh_obs()
 
@@ -303,11 +411,17 @@ def _make_scenario_class():
             g = self.shaping_gamma
             pkg, goal = self.pkg_pos(), self.goal_pos()
             dist = (pkg - goal[:, None, :]).norm(dim=-1)  # (E,M)
-            shaping = dist * self.shaping_factor
+            # An inactive package contributes NOTHING to the potential. Freezing
+            # its term is not enough: with shaping_gamma < 1 a frozen-but-nonzero
+            # term drips (1-g)*shaping_k every step forever -- free income for
+            # having delivered something. Both sides must be zeroed.
+            shaping = dist * self.shaping_factor * self.active.float()
             r_pkg = (self.shaping - g * shaping).sum(-1)  # Phi(s') - Phi(s), Phi = -shaping
             a_pot = self._agent_potential()  # (E,), pre-respawn state
             r_agent = self.agent_shaping - g * a_pot
-            delivered = on_goal(pkg, goal, self.goal_radius)  # (E,M) bool
+            # Parked packages sit outside the arena, but gate on `active` anyway
+            # so a delivery can never be double-counted.
+            delivered = on_goal(pkg, goal, self.goal_radius) & self.active  # (E,M) bool
             n_del = delivered.sum(-1).float()
 
             ap = self.agent_pos()
@@ -315,7 +429,19 @@ def _make_scenario_class():
             eye = torch.eye(self.n_agents, dtype=torch.bool, device=d.device)
             n_coll = ((d < 2 * self.agent_radius) & ~eye).sum((1, 2)).float() / 2
 
-            bonus, coll = self.delivery_bonus * n_del, -self.collision_penalty * n_coll
+            if self.delivery_bonus_mass_scaled:
+                mv = torch.tensor(self.package_masses, device=delivered.device,
+                                  dtype=torch.float)
+                paid = (delivered.float() * mv).sum(-1) / float(mv.mean())
+            else:
+                paid = n_del
+            # Decay applies to the BONUS only, never to shaping, which must stay a
+            # clean potential (otherwise it is no longer telescoping).
+            if self.delivery_decay_floor is not None:
+                T_lim = float(getattr(self, "episode_limit", 0) or 1)
+                f = self.delivery_decay_floor
+                paid = paid * (f + (1.0 - f) * (1.0 - (self._step_t / T_lim).clamp(0.0, 1.0)))
+            bonus, coll = self.delivery_bonus * paid, -self.collision_penalty * n_coll
             self._rew = r_pkg + r_agent + bonus + coll
             self._parts = {"package": r_pkg, "agent": r_agent, "bonus": bonus, "collision": coll}
             self.shaping = shaping
@@ -324,11 +450,44 @@ def _make_scenario_class():
             self.delivered_mask = delivered.clone()  # (E, M): package k <-> gt label k + 1
             self.delivered_total = self.delivered_total + n_del
 
+            self._step_t = self._step_t + 1.0
             if bool(delivered.any()):
-                self._respawn(delivered)
+                if self.package_respawn:
+                    self._respawn(delivered)
+                else:
+                    self._park(delivered)
                 # the teleport moves every hit position: re-baseline so it earns or costs nothing
                 self.agent_shaping = torch.where(delivered.any(-1), self._agent_potential(), self.agent_shaping)
             self._refresh_obs()
+
+        def _park(self, delivered):
+            """Retire delivered packages: park them outside the arena for good.
+
+            VMAS cannot delete entities mid-episode, so "removed" means parked
+            where no agent can reach and flagged inactive. Three things then treat
+            it as gone: delivery detection (gated on ``active`` in post_step), the
+            shaping potential (zeroed on BOTH sides, here and there), and contact
+            labels (nothing is within contact_threshold of a body 3 semidims out,
+            so ``gt_coalitions`` falls out for free).
+
+            3 semidims, not 10: the parked position still enters the state vector
+            raw, and feeding a network coordinates an order of magnitude outside
+            its training range invites trouble. Agents are clamped to +/-1 semidim,
+            so 3x is already unreachable.
+            """
+            lim = self.world_semidim
+            far = torch.tensor([3.0 * lim, 3.0 * lim], device=delivered.device)
+            for k, pk in enumerate(self.packages):
+                hit = delivered[:, k : k + 1]                     # (E,1)
+                pk.set_pos(torch.where(hit, far.expand_as(pk.state.pos), pk.state.pos),
+                           batch_index=None)
+                pk.set_vel(torch.where(hit, torch.zeros_like(pk.state.vel), pk.state.vel),
+                           batch_index=None)
+            self.active = self.active & ~delivered
+            # Re-baseline: zero the potential term for everything now inactive so
+            # the next step's (self.shaping - g*shaping) contributes exactly 0.
+            self.shaping = torch.where(self.active, self.shaping,
+                                       torch.zeros_like(self.shaping))
 
         def _respawn(self, delivered, tries: int = 16):
             """Move delivered packages to random valid spots; zero their motion."""
@@ -473,6 +632,8 @@ class TransportEnv:
             n_packages=spec.n_packages,
             **physics,
         )
+        # The scenario computes the decayed bonus but only the wrapper knows T.
+        self.scenario.episode_limit = int(spec.episode_limit)
         self._action_table = torch.tensor(_VMAS_FLAT_ACTION, dtype=torch.long, device=self.device)
         self._t = 0
 
@@ -525,16 +686,43 @@ class TransportEnv:
         if int(a.min()) < 0 or int(a.max()) >= self.spec.n_actions:
             raise ValueError("actions out of range [0, 4]")
         flat = self._action_table[a]  # (E, N)
+        sc = self.scenario
+        # STICTION: snapshot before the step so an under-crewed package can be put
+        # back exactly where it was. Zeroing velocity alone is not enough -- the
+        # integrator has already advanced the position by the time we see it.
+        stic = getattr(sc, "stiction_crews", None)
+        if stic is not None:
+            prev_pos = [pk.state.pos.clone() for pk in sc.packages]
+            prev_vel = [pk.state.vel.clone() for pk in sc.packages]
         self._env.step([flat[:, i : i + 1] for i in range(self.spec.n_agents)])
+        if stic is not None:
+            # gt_coalitions is (E, N): 0 = touching nothing, k+1 = touching package k.
+            labels = sc.gt_coalitions()
+            # A package DELIVERED this step was just teleported away by _respawn.
+            # Reverting it would drop it back on the goal, where it is re-counted
+            # as delivered every subsequent step -- an infinite delivery farm that
+            # produced 365 deliveries per 400-step episode before this guard.
+            just_delivered = sc.delivered_mask                # (E,M) bool, this step
+            for k, pk in enumerate(sc.packages):
+                need = stic[k]
+                if need <= 1:
+                    continue  # a crew of 1 is no constraint; skip the work
+                crew = (labels == (k + 1)).sum(dim=-1)        # (E,) agents in contact
+                # `active` is required: a package parked on an EARLIER step has
+                # crew 0 < need and just_delivered False, so without it the revert
+                # path fires every step for the rest of the episode.
+                stuck = ((crew < need) & ~just_delivered[:, k] & sc.active[:, k])[:, None]
+                pk.state.pos = torch.where(stuck, prev_pos[k], pk.state.pos)
+                pk.state.vel = torch.where(stuck, torch.zeros_like(prev_vel[k]), pk.state.vel)
         self._t += 1
 
-        sc = self.scenario
         done_flag = self._t >= self.spec.episode_limit
         done = torch.full((self.num_envs, 1), float(done_flag), device=self.device)
         info = {
             "delivered_now": sc.delivered_now.clone(),
             "delivered_total": sc.delivered_total.clone(),
             "delivered_mask": sc.delivered_mask.clone(),  # (E, M) bool; True at k = package k delivered
+            "active": sc.active.clone(),  # (E, M) bool; False once retired (respawn off)
             "truncated": done.clone(),  # time limit only: bootstrap-vs-terminal is the loop's call
             # the reward split into its terms; they sum to the reward. (E,) each.
             "reward_package": sc._parts["package"].clone(),

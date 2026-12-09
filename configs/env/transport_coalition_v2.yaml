@@ -1,0 +1,57 @@
+# COALITION-CRITICAL TRANSPORT v2 (decisions/abhishek.md 3.23).
+#
+# v1 (transport_coalition.yaml) made coalitions NECESSARY by scarcity: M=4
+# packages against 3 feasible crews, so the team must leave one alone. Measured,
+# that bought a 1.25x edge for coordinating over swarming -- and only a **1.16x
+# edge on RETURN**, which is what a learner actually optimises. A 16% premium is
+# plausibly too small to drive learning at all, which may be the simplest
+# explanation for the whole 3.14-3.19 null.
+#
+# v2 adds the two mechanisms that tax NOT coordinating, measured in 3.23:
+#
+#   package_max_speed  caps how fast a package can go, so once a crew reaches
+#                      v_max extra pushers contribute exactly zero. This is
+#                      SMAC's "overkill": surplus agents are discarded, not just
+#                      redundant. It acts during the ~34% of an episode spent
+#                      pushing.
+#   collision_penalty  taxes crowding, so piling six agents onto one package
+#                      costs reward while travelling AND while pushing. It
+#                      covers the other ~66%.
+#
+# Scripted ceilings, 128 episodes, crew 2 (the MEASURED floor -- the force
+# threshold k*u > friction*mass does NOT hold in VMAS, see 3.21):
+#
+#   config                        partition  swarm  dribble  deliv  return(p/d)
+#   v1 (T=200, no cap, no coll)      2.18     1.74   1.84    1.19x    1.16x
+#   v2 (T=400, cap .06, coll .05)    3.27     1.83   2.46    1.33x    1.45x
+#
+# Episodes are 400, not 200: the coordination advantage rises monotonically with
+# the horizon (3.21) because parallelism is a THROUGHPUT win that needs room to
+# compound. Deliveries go UP as well (3.27 vs 2.18), so this is not the usual
+# signal-vs-sparsity trade.
+#
+# collision_penalty is left at 0.0 here and set per run. 3.6 found that 0.01
+# alone made "never touch a package" an inescapable local optimum, so anything
+# above that is a learnability risk and must be probed, not assumed.
+
+env:
+  target: dc.envs.transport:TransportEnv
+  n_agents: 6
+  n_packages: 4
+  obs_dim: 16            # 4 + 6k, k = obs_k_packages
+  state_dim: 42          # 4N + 4M + 2
+  x_dim: 7
+  n_actions: 5
+  episode_limit: 400
+  physics:
+    agent_shaping_factor: 1.0
+    obs_k_packages: 2
+    agent_u_multiplier: 2.0
+    package_mass: 3.0
+    package_friction: 0.93
+    package_max_speed: 0.06   # the overkill mechanism; see header
+    shaping_factor: 100.0
+    delivery_bonus: 25.0
+    collision_penalty: 0.0    # set per run: 0.0 / 0.05 / 0.25
+
+k_slots: 5
