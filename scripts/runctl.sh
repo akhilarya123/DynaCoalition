@@ -30,6 +30,9 @@ ROOT=${ROOT:-experiments/obs_v4}
 PIDFILE=$ROOT/.pids
 ARMS=${ARMS:-"qmix oracle uniform_s full"}
 STEPS=${STEPS:-4000000}
+# Arms listed here launch with --resume (pick up from their latest checkpoint)
+# while the rest start fresh. Lets one ladder mix a continued arm with new ones.
+RESUME_ARMS=${RESUME_ARMS:-}
 ENVS=${ENVS:-64}
 
 # Per-arm thread weights. `full` carries the GNN and is the slowest arm by far
@@ -70,7 +73,11 @@ case "${1:-status}" in
     [ "$1" = start ] && [ -n "$(live)" ] && { echo "already running; use status"; exit 1; }
     : > "$PIDFILE"
     echo "[$1] env=$ENVCFG  steps=$STEPS  envs=$ENVS  root=$ROOT"
-    for a in $ARMS; do launch "$a" "$extra"; done
+    for a in $ARMS; do
+      ex=$extra
+      case " $RESUME_ARMS " in *" $a "*) ex="--resume";; esac
+      launch "$a" "$ex"
+    done
     echo "  logs under $ROOT/, archived into results/ by scripts/archive_daemon.sh"
     ;;
   pause)     for p in $(live); do kill -STOP "$p"; done; echo "paused: $(live | tr '\n' ' ')";;
