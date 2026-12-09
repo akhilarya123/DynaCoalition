@@ -6,7 +6,7 @@ What changed from stock VMAS (EXPERIMENT_PLAN.md Section 1):
 * A delivered package **respawns** at a random valid spot, so coalitions must
   re-form inside an episode. ``done`` is therefore the time limit only.
 * Exactly 5 discrete actions: stay, up, down, left, right.
-* Per-agent observation is partial: own pos/vel plus the ``obs_k_packages``
+* Per-agent observation is partial by default: own pos/vel plus the ``obs_k_packages``
   nearest packages (so ``obs_dim = 4 + 6 * k`` and it does not grow with M).
 * Ground-truth contact labels (``gt_coalitions``) every step, from
   :mod:`dc.envs.labels`.
@@ -61,7 +61,8 @@ from typing import Any
 from dc.contracts import ContractError, EnvSpec
 from dc.envs.labels import contact_labels, hit_positions, on_goal
 
-__all__ = ["TransportEnv", "TransportScenario", "state_dim_for", "obs_dim_for", "rollout_to_batch"]
+__all__ = ["TransportEnv", "TransportScenario", "state_dim_for", "obs_dim_for",
+           "x_dim_for", "obs_dims_from_physics", "OBS_FLAGS", "rollout_to_batch"]
 
 # Our action index -> VMAS flat discrete index. VMAS discrete is 3 actions per
 # axis (0 = stay, 1 = negative, 2 = positive), flattened x-major: flat = 3*ix + iy.
@@ -71,8 +72,78 @@ ACTION_NAMES = ("stay", "up", "down", "left", "right")
 _VMAS_FLAT_ACTION = (0, 2, 1, 3, 6)
 
 
-def obs_dim_for(k_packages: int) -> int:
-    return 4 + 6 * k_packages
+def obs_dim_for(
+    k_packages: int,
+    *,
+    n_packages: int | None = None,
+    n_agents: int = 0,
+    package_attrs: bool = False,
+    crew_count: bool = False,
+    all_packages: bool = False,
+    other_agents: bool = False,
+) -> int:
+    """Width of one agent's observation.
+
+    With every flag off this is the historical ``4 + 6k``, so every config that
+    predates 3.38 reproduces its observations byte for byte. The optional blocks
+    exist because the v4 ladder found that NOTHING in the method could see the
+    quantity the task is built around:
+
+    * ``all_packages``  every package in FIXED index order rather than the k
+      nearest. Distance-sorting left an agent with no stable identity for a
+      package -- "slot 0" meant "whatever is closest right now" -- so nothing
+      package-specific was learnable.
+    * ``package_attrs`` per package: required crew and mass, both normalised.
+      v4's premise is crews of [1,2,3,3] and no agent, and no part of the graph
+      net that decides memberships, could tell those packages apart.
+    * ``crew_count``    per package: how many agents are touching it right now.
+      The "we are one short" signal.
+    * ``other_agents``  every other agent's relative position and velocity.
+      SMAC and MPE both provide this; transport never did, so no agent could
+      condition on what anyone else was doing.
+    """
+    if all_packages and n_packages is None:
+        raise ContractError("obs_dim_for(all_packages=True) needs n_packages")
+    if other_agents and n_agents <= 0:
+        raise ContractError("obs_dim_for(other_agents=True) needs n_agents")
+    k = n_packages if all_packages else k_packages
+    per_pkg = 6 + (2 if package_attrs else 0) + (1 if crew_count else 0)
+    others = 4 * (n_agents - 1) if other_agents else 0
+    return 4 + per_pkg * k + others
+
+
+def x_dim_for(*, package_attrs: bool = False, crew_count: bool = False) -> int:
+    """Width of ``agent_features`` (x), the graph net's per-agent input.
+
+    x is gated by the same flags as the observation on purpose: if the agents
+    can see a package's crew requirement but ``S`` cannot, the membership network
+    is still blind to the thing it is supposed to be grouping around.
+    """
+    return 7 + (2 if package_attrs else 0) + (1 if crew_count else 0)
+
+
+OBS_FLAGS = ("obs_all_packages", "obs_package_attrs", "obs_crew_count", "obs_other_agents")
+
+
+def obs_dims_from_physics(physics: dict, n_agents: int, n_packages: int) -> tuple[int, int]:
+    """``(obs_dim, x_dim)`` implied by a physics dict.
+
+    One source of truth shared by the env, its contract check and the tests, so
+    a config can never disagree with what the scenario actually emits.
+    """
+    flags = {name: bool(physics.get(name, False)) for name in OBS_FLAGS}
+    obs = obs_dim_for(
+        int(physics.get("obs_k_packages", 2)),
+        n_packages=n_packages,
+        n_agents=n_agents,
+        package_attrs=flags["obs_package_attrs"],
+        crew_count=flags["obs_crew_count"],
+        all_packages=flags["obs_all_packages"],
+        other_agents=flags["obs_other_agents"],
+    )
+    x = x_dim_for(package_attrs=flags["obs_package_attrs"],
+                  crew_count=flags["obs_crew_count"])
+    return obs, x
 
 
 def state_dim_for(n_agents: int, n_packages: int) -> int:
@@ -159,6 +230,12 @@ def _make_scenario_class():
             # a config asks for it.
             self.package_stiction_crew = kwargs.pop("package_stiction_crew", None)
             self.obs_k = kwargs.pop("obs_k_packages", 2)
+            # 3.38 observability flags. All default False, so every config that
+            # predates them produces identical observations and x.
+            self.obs_all_packages = bool(kwargs.pop("obs_all_packages", False))
+            self.obs_package_attrs = bool(kwargs.pop("obs_package_attrs", False))
+            self.obs_crew_count = bool(kwargs.pop("obs_crew_count", False))
+            self.obs_other_agents = bool(kwargs.pop("obs_other_agents", False))
             env_seed = int(kwargs.pop("env_seed", 0))
             self.agent_shaping_factor = float(kwargs.pop("agent_shaping_factor", 0.0))
             self.shaping_gamma = float(kwargs.pop("shaping_gamma", 1.0))
@@ -204,6 +281,17 @@ def _make_scenario_class():
                 self.package_masses = [float(self.package_mass)] * self.n_packages
             if any(m <= 0 for m in self.package_masses):
                 raise ContractError(f"package masses must be positive, got {self.package_masses}")
+
+            # Per-package constants the observation can expose (3.38). Normalised
+            # so a config change to absolute mass does not rescale the inputs:
+            # mass by the heaviest package, crew by the team size.
+            self._mass_norm = torch.tensor(
+                self.package_masses, device=device, dtype=torch.float
+            ) / float(max(self.package_masses))
+            _crews = self.stiction_crews if self.stiction_crews is not None else [0] * self.n_packages
+            self._crew_norm = torch.tensor(
+                _crews, device=device, dtype=torch.float
+            ) / float(self.n_agents)
 
             # agent_u_multiplier is a scalar (every agent identical) OR a per-agent
             # sequence. This is the symmetry that matters most: with identical agents,
@@ -285,7 +373,7 @@ def _make_scenario_class():
             self.active = torch.ones(e, self.n_packages, dtype=torch.bool, device=device)
             self._step_t = torch.zeros(e, device=device)
             self._rew = torch.zeros(e, device=device)
-            self._obs_all = torch.zeros(e, self.n_agents, obs_dim_for(self.obs_k), device=device)
+            self._obs_all = torch.zeros(e, self.n_agents, self._obs_width(), device=device)
             return world
 
         # ------------------------------------------------- state accessors
@@ -527,19 +615,72 @@ def _make_scenario_class():
             idx = d.topk(self.obs_k, dim=-1, largest=False).indices  # (E,N,k)
             return pkg, idx
 
+        def _obs_width(self):
+            return obs_dim_for(
+                self.obs_k,
+                n_packages=self.n_packages,
+                n_agents=self.n_agents,
+                package_attrs=self.obs_package_attrs,
+                crew_count=self.obs_crew_count,
+                all_packages=self.obs_all_packages,
+                other_agents=self.obs_other_agents,
+            )
+
+        def contact_counts(self):
+            """(E, M) float: how many agents are touching each package right now.
+
+            Derived from the same ``contact_labels`` the stiction rule and the
+            oracle provider use, so the three can never disagree about who is on
+            what.
+            """
+            labels = self.gt_coalitions()  # (E,N): 0 = touching nothing, k+1 = package k
+            return torch.stack(
+                [(labels == (k + 1)).sum(dim=-1) for k in range(self.n_packages)], dim=-1
+            ).float()
+
         def _refresh_obs(self):
             ap, av = self.agent_pos(), self.agent_vel()
-            pkg, idx = self._nearest_k(ap)
-            pv, goal = self.pkg_vel(), self.goal_pos()
-            e, n, k = idx.shape
+            pkg, pv, goal = self.pkg_pos(), self.pkg_vel(), self.goal_pos()
+            e, n = ap.shape[0], ap.shape[1]
+
+            if self.obs_all_packages:
+                # Fixed index order: package j is always observation slot j, so an
+                # agent can learn something about a SPECIFIC package. The default
+                # path sorts by distance and has no stable identity at all.
+                k = self.n_packages
+                idx = torch.arange(k, device=ap.device)[None, None].expand(e, n, k)
+            else:
+                _, idx = self._nearest_k(ap)
+                k = idx.shape[-1]
+
             take = lambda t: torch.gather(  # noqa: E731
                 t[:, None].expand(e, n, t.shape[1], 2), 2, idx[..., None].expand(e, n, k, 2)
             )
             pp, vv = take(pkg), take(pv)  # (E,N,k,2)
-            rel_agent = pp - ap[:, :, None, :]
-            rel_goal = pp - goal[:, None, None, :]
-            per_pkg = torch.cat([rel_agent, rel_goal, vv], dim=-1).reshape(e, n, -1)
-            self._obs_all = torch.cat([ap, av, per_pkg], dim=-1)
+            feats = [pp - ap[:, :, None, :], pp - goal[:, None, None, :], vv]
+
+            if self.obs_package_attrs:
+                crew = self._crew_norm[None, None, :].expand(e, n, self.n_packages)
+                mass = self._mass_norm[None, None, :].expand(e, n, self.n_packages)
+                feats.append(torch.gather(crew, 2, idx)[..., None])
+                feats.append(torch.gather(mass, 2, idx)[..., None])
+            if self.obs_crew_count:
+                cnt = (self.contact_counts() / float(self.n_agents))[:, None, :]
+                feats.append(torch.gather(cnt.expand(e, n, self.n_packages), 2, idx)[..., None])
+
+            parts = [ap, av, torch.cat(feats, dim=-1).reshape(e, n, -1)]
+
+            if self.obs_other_agents:
+                # Every OTHER agent, in fixed index order (SMAC's ally block).
+                # rel_p[:, i, j] is agent j seen from agent i.
+                rel_p = ap[:, None, :, :] - ap[:, :, None, :]
+                rel_v = av[:, None, :, :] - av[:, :, None, :]
+                off_diag = ~torch.eye(n, dtype=torch.bool, device=ap.device)
+                rel_p = rel_p[:, off_diag].reshape(e, n, n - 1, 2)
+                rel_v = rel_v[:, off_diag].reshape(e, n, n - 1, 2)
+                parts.append(torch.cat([rel_p, rel_v], dim=-1).reshape(e, n, -1))
+
+            self._obs_all = torch.cat(parts, dim=-1)
 
         def observation(self, agent):
             return self._obs_all[:, self.world.agents.index(agent)]
@@ -565,7 +706,14 @@ def _make_scenario_class():
             )
 
         def agent_features(self):
-            """x: position(2), velocity(2), offset to nearest package(2), distance(1)."""
+            """x: position(2), velocity(2), offset to nearest package(2), distance(1),
+            and -- when the 3.38 flags are on -- that package's required crew,
+            its mass, and how many agents are on it.
+
+            The graph net that produces ``S`` sees only this and ``sg(h)``. Until
+            the extra channels exist it cannot group agents by a package's crew
+            requirement, because it has never been shown one.
+            """
             ap, av = self.agent_pos(), self.agent_vel()
             pkg, idx = self._nearest_k(ap)
             nearest = idx[..., 0]  # (E,N)
@@ -573,7 +721,14 @@ def _make_scenario_class():
             tgt = torch.gather(pkg[:, None].expand(e, n, pkg.shape[1], 2), 2,
                                nearest[..., None, None].expand(e, n, 1, 2)).squeeze(2)
             off = tgt - ap
-            return torch.cat([ap, av, off, off.norm(dim=-1, keepdim=True)], dim=-1)
+            out = [ap, av, off, off.norm(dim=-1, keepdim=True)]
+            if self.obs_package_attrs:
+                out.append(self._crew_norm[nearest][..., None])
+                out.append(self._mass_norm[nearest][..., None])
+            if self.obs_crew_count:
+                cnt = self.contact_counts() / float(self.n_agents)  # (E,M)
+                out.append(torch.gather(cnt, 1, nearest)[..., None])
+            return torch.cat(out, dim=-1)
 
         def gt_coalitions(self):
             return contact_labels(
@@ -607,15 +762,20 @@ class TransportEnv:
         self.num_envs = int(num_envs)
         self.device = torch.device(device)
         self._torch = torch
-        k = physics.get("obs_k_packages", 2)
-        if spec.obs_dim != obs_dim_for(k):
-            raise ContractError(f"obs_dim must be {obs_dim_for(k)} for k={k}, got {spec.obs_dim}")
+        want_obs, want_x = obs_dims_from_physics(physics, spec.n_agents, spec.n_packages)
+        if spec.obs_dim != want_obs:
+            flags = [f for f in OBS_FLAGS if physics.get(f)]
+            raise ContractError(
+                f"obs_dim must be {want_obs} for obs_k_packages="
+                f"{physics.get('obs_k_packages', 2)} and flags {flags or 'none'}, "
+                f"got {spec.obs_dim}"
+            )
         if spec.state_dim != state_dim_for(spec.n_agents, spec.n_packages):
             raise ContractError(
                 f"state_dim must be {state_dim_for(spec.n_agents, spec.n_packages)}, got {spec.state_dim}"
             )
-        if spec.x_dim != 7:
-            raise ContractError(f"transport emits x_dim=7, got {spec.x_dim}")
+        if spec.x_dim != want_x:
+            raise ContractError(f"transport emits x_dim={want_x} for these obs flags, got {spec.x_dim}")
         if spec.n_actions != 5:
             raise ContractError(f"transport has 5 actions, got {spec.n_actions}")
 

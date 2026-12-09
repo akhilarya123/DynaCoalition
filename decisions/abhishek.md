@@ -2298,3 +2298,83 @@ in mass, so weight is shown by shade (darker = heavier) and by printing the mini
 box -- never by drawing them bigger, which would misstate the collision geometry. Added a running
 delivery counter; the old caption printed the episode's FINAL total at every frame including
 frame 0.
+
+### 3.38 The learner could never see the quantity the task is built around
+
+3.35 closed the v4 ladder with all five arms inside 0.22 deliveries, `oracle`
+included. Reading the observation explains it without appealing to task design
+at all.
+
+**What an agent saw, before this section.** `_refresh_obs` emitted
+`[own pos(2), own vel(2)]` plus, for each of `obs_k_packages = 2` packages,
+`[vector to it(2), vector it->goal(2), its velocity(2)]` -- 16 dims, plus a
+6-dim agent-id one-hot, so `fc1` takes 22. Confirmed against the trained
+checkpoints, not the config.
+
+Four things are absent:
+
+1. **Crew requirement.** v4's premise is `package_stiction_crew: [1, 2, 3, 3]`
+   and no agent can tell a 1-crew package from a 3-crew one.
+2. **Mass.** Also absent, so the requirement cannot even be inferred. Velocity
+   is no help: stiction freezes a below-crew package completely, so "too heavy
+   for us" and "nobody is pushing it" look identical.
+3. **Package identity.** `_nearest_k` sorts by DISTANCE, so observation slot 0
+   means "whatever is closest right now" and changes as the agent moves. Nothing
+   package-specific is learnable.
+4. **Other agents.** Not position, not velocity, nothing. SMAC gives allies'
+   distance, relative x/y, health, unit type and optionally last action; MPE
+   gives all other agents' relative positions. Transport gave none.
+
+**And the graph net has the same blind spot, which is the part that matters.**
+`S = softmax(GNN(W, sg(h), x)/T)` where `W` is a distance affinity, `h` comes
+from the agent GRU reading the observation above, and `x = agent_features` is
+`[pos, vel, offset to nearest package, distance]`. No mass, no crew. **The
+membership network was asked to group agents by crew requirement without ever
+being shown a crew requirement.** `global_state`, which conditions the mixer,
+omits mass as well.
+
+This bounds the whole hypothesis mechanically. `oracle` hands the MIXER the true
+grouping, but the policy still cannot see which package needs what, so the
+information has nowhere to go. It also meets 3.28 from the other side: if
+reactive assignment is not representable, the best available strategy is a
+convention fixed at reset, and a constant `S` is sufficient **by construction**.
+
+**Why this axis is safe, unlike 3.28's heterogeneity.** The gate's `assign`
+policy already runs with full information -- all positions, all masses, all
+crews -- so the gate ratios are a ceiling computed under perfect observability.
+Enriching the observation moves the learner toward that ceiling and cannot
+overshoot it. No re-gating is required and the task is untouched.
+
+**What was added** (`configs/env/transport_coalition_v4_obs.yaml`), all four
+channels at once, every flag defaulting to False so every pre-3.38 config is
+byte-identical:
+
+| flag | effect |
+|---|---|
+| `obs_all_packages` | all M packages in FIXED index order -- stable identity |
+| `obs_package_attrs` | per package: required crew and mass, normalised |
+| `obs_crew_count` | per package: agents touching it now ("we are one short") |
+| `obs_other_agents` | every other agent's relative position and velocity |
+
+`obs_dim` 16 -> 60, `x_dim` 7 -> 10. The agent net grows ~26.8K -> ~30K against
+a 62.9K mixer. Nothing else changed: the graph net, the mixer and the replay
+buffer all size from `spec`, so the only hard-coded constant in the path was
+`if spec.x_dim != 7`. Sight radius is effectively infinite (MPE convention); a
+real limit is the obvious next knob and was left out to avoid a confound in the
+first measurement. 353 tests pass, 20 of them new in `tests/test_observability.py`,
+including one that perturbs only the crew channel of `x` and asserts `S` moves.
+
+**A reference number that was wrong.** The gate reads 2.05x / 1.45x on
+`transport_coalition_v4.yaml`, which sets `delivery_bonus: 150`. Every arm in
+3.35 actually trained at **bonus 25**, because 150 does not learn. Gating the
+same physics at 25 gives **1.83x contrast / 1.79x swarm margin**. So the task we
+trained is not the task "2.05x / 1.45x" describes -- it has somewhat less
+membership contrast and the **best swarm margin we have ever measured**, ahead
+of `discovery`'s 1.65x (3.36). Quote 1.83x / 1.79x for anything concerning the
+b25 runs.
+
+**Not yet run.** Nothing has been launched. The plan is `qmix`, `oracle` and
+`uniform_s` on the enriched config: `qmix` against the finished 2.33 baseline
+says whether observability helps at all, and `oracle` vs `uniform_s` is the
+question that has failed twice. `full`/`detached` earn compute only if `oracle`
+beats `uniform_s`.
