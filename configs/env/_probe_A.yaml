@@ -1,0 +1,57 @@
+# v4 with the observation gap closed (decisions/abhishek.md 3.38).
+#
+# v4's physics are UNCHANGED -- same masses, same crews, same reward, same
+# horizon -- so the scripted gate still reads 2.05x / 1.45x and this is the same
+# task. The only difference is what the learner is allowed to see.
+#
+# WHY. The completed v4 ladder (3.35) found that neither the policy nor the
+# graph net that produces S could observe:
+#   * which package needs how many agents (package_stiction_crew),
+#   * how heavy a package is,
+#   * which package is which -- obs_k_packages sorts by DISTANCE, so "slot 0"
+#     means "whatever is closest right now" and has no identity across steps,
+#   * where any other agent is, at all.
+# A membership network asked to group agents by crew requirement had never been
+# shown a crew requirement. That is an observation bug, not a task property, and
+# it bounds what any amount of grouping information could have been worth.
+#
+# This config turns on all four channels at once. That is deliberate: with the
+# submission close, one decisive run beats a clean factorial we cannot finish.
+# If it works, WHICH channel did it is the follow-up ablation.
+#
+# Sight radius is effectively infinite here (every package and every other agent
+# is visible). That is the MPE convention rather than SMAC's; a real sight limit
+# is the obvious next knob but adds a confound to the first measurement.
+#
+#   obs_dim = 4 own
+#           + 4 packages x 9 (rel_me 2, rel_goal 2, vel 2, crew 1, mass 1, in_contact 1)
+#           + 5 others   x 4 (rel_pos 2, rel_vel 2)
+#           = 60
+#   x_dim   = 7 + crew(1) + mass(1) + in_contact(1) = 10
+env:
+  target: dc.envs.transport:TransportEnv
+  n_agents: 6
+  n_packages: 4
+  obs_dim: 22
+  state_dim: 42          # 4N + 4M + 2, unchanged
+  x_dim: 10
+  n_actions: 5
+  episode_limit: 400
+  physics:
+    agent_shaping_factor: 1.0
+    obs_k_packages: 2          # ignored while obs_all_packages is true
+    agent_u_multiplier: 2.0
+    package_mass: [1.5, 3.0, 4.5, 4.5]
+    package_stiction_crew: [1, 2, 3, 3]
+    package_friction: 0.93
+    package_max_speed: 0.06
+    shaping_factor: 100.0
+    delivery_bonus: 25.0       # the scale 3.35 found learnable; v4 ran 150 and stalled
+    delivery_bonus_mass_scaled: true
+    collision_penalty: 0.0
+    # --- 3.38 observability ---
+    obs_all_packages: false    # PROBE A: keep distance sorting
+    obs_package_attrs: true    # required crew + mass, per package
+    obs_crew_count: true       # agents currently touching each package
+    obs_other_agents: false
+k_slots: 5

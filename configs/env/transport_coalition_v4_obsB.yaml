@@ -1,0 +1,62 @@
+# v4 physics, with the observation gap closed MINUS obs_all_packages.
+# (decisions/abhishek.md 3.38; probe results at 2.02M.)
+#
+# v4's physics are UNCHANGED -- same masses, same crews, same reward, same
+# horizon -- so this is the same task as the 3.35 ladder. The only difference
+# is what the learner is allowed to see.
+#
+# WHY THIS AND NOT transport_coalition_v4_obs.yaml. That config turned on all
+# four channels including obs_all_packages, and learning collapsed: 0.69
+# deliveries / +111 return at 4M, against the baseline's 2.38 / +260. Probes A
+# and B isolated the cause. obs_all_packages replaces the DISTANCE-SORTED
+# "2 nearest packages" block with a fixed-identity block over all 4 packages,
+# and that destroys a load-bearing inductive bias -- "the thing near me" is
+# apparently how the policy navigates. Attributes do not need stable identity:
+# "the package nearest me needs 3 robots" rides fine on a sorted block.
+#
+# Probe B (this config) reaches +108 return / 0.45 deliveries at 1.9M, against
+# the baseline's +170 / 1.08. That is NOT a 40% deficit -- it is the same curve
+# shifted right by ~275k steps (~15%), the capacity tax for widening fc1's
+# input 16 -> 42 without widening fc1. Probe A (attrs only, obs 22) lagged
+# ~500k, so the other-agent channel appears to pay for itself.
+#
+# Sight radius is effectively infinite (every other agent is visible). MPE
+# convention rather than SMAC's; a real sight limit is the next knob.
+#
+#   obs_dim = 4 own
+#           + 2 nearest packages x 9 (rel_me 2, rel_goal 2, vel 2, crew 1,
+#                                     mass 1, in_contact 1)
+#           + 5 others           x 4 (rel_pos 2, rel_vel 2)
+#           = 42
+#   x_dim   = 7 + crew(1) + mass(1) + in_contact(1) = 10
+#
+# Scripted gate at delivery_bonus 25 (the scale actually trained here) reads
+# 1.83x assign/partition and 1.79x assign/swarm. The 2.05x / 1.45x quoted in
+# earlier configs is the bonus-150 measurement and does NOT apply.
+env:
+  target: dc.envs.transport:TransportEnv
+  n_agents: 6
+  n_packages: 4
+  obs_dim: 42
+  state_dim: 42
+  x_dim: 10
+  n_actions: 5
+  episode_limit: 400
+  physics:
+    agent_shaping_factor: 1.0
+    obs_k_packages: 2
+    agent_u_multiplier: 2.0
+    package_mass: [1.5, 3.0, 4.5, 4.5]
+    package_stiction_crew: [1, 2, 3, 3]
+    package_friction: 0.93
+    package_max_speed: 0.06
+    shaping_factor: 100.0
+    delivery_bonus: 25.0
+    delivery_bonus_mass_scaled: true
+    collision_penalty: 0.0
+    # --- 3.38 observability ---
+    obs_all_packages: false
+    obs_package_attrs: true
+    obs_crew_count: true
+    obs_other_agents: true
+k_slots: 5

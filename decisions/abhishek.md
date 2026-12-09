@@ -2378,3 +2378,56 @@ b25 runs.
 says whether observability helps at all, and `oracle` vs `uniform_s` is the
 question that has failed twice. `full`/`detached` earn compute only if `oracle`
 beats `uniform_s`.
+
+## 3.39 Observability has a cost, and `obs_all_packages` is where it lives
+
+The enriched config from 3.38 was run as a `qmix` arm to 4M and **lost badly**:
+**0.69 deliveries / +111 return**, against the b25 baseline's **2.38 / +260**.
+Turning the learner's lights on made it worse. Two probes isolated which of the
+four channels did the damage, both `qmix`, seed 0, to 2.02M:
+
+| config | `obs_dim` | channels | @1.9M |
+|---|---|---|---|
+| baseline | 16 | none | **+170.1 / 1.08** |
+| probe A | 22 | attrs + crew count | +74.3 / 0.31 |
+| probe B | 42 | attrs + crew count + other agents | +108.2 / 0.45 |
+| 3.38 full | 60 | all four, incl. `obs_all_packages` | +10.3 / 0.03 |
+
+**`obs_all_packages` is the culprit.** Dropping it recovers the task; keeping it
+kills it. It replaces the distance-sorted "2 nearest packages" block with a
+fixed-identity block over all 4, and that sorted block turns out to be a
+load-bearing inductive bias -- "the thing near me" is how the policy navigates.
+The lesson is that **attributes do not need stable identity**: "the package
+nearest me needs 3 robots" rides perfectly well on a distance-sorted slot. We
+added identity to carry the attributes and paid for identity we did not need.
+
+**Read the remaining gap as step-lag, not as a ratio.** At a fixed step probe B
+looks like 64% of baseline return and 42% of its deliveries, and the delivery
+ratio *widens* with training -- which looks like divergence. It is not. The
+curve is steep, so a fixed-step ratio is the wrong statistic. Probe B reaches
++108 return at 1.9M where baseline reached it at ~1.65M, and 0.45 deliveries at
+1.9M where baseline reached it at 1.6M: the **same curve shifted right by ~275k
+steps, ~15%**. That is the capacity tax for widening `fc1`'s input 16 -> 42
+without widening `fc1`. Probe A lagged ~500k for *less* information, so the
+other-agent channel appears to pay for itself -- though A and B are within noise
+of each other on last-8 evals and this is one seed.
+
+`ari_contact` is 0.000 across all four. Expected and uninformative: these are
+all flat `qmix` arms with no membership network.
+
+**What this does and does not establish.** It establishes only that the enriched
+observation does not break the task. Whether it lets `full`/`oracle` beat `qmix`
+is untested -- and that is the question 3.38 existed to answer. The reason to
+expect a different answer than 3.35 is specific: in 3.35 `oracle` had a *perfect*
+S matrix and still did not win, but the agents could not see crew requirements,
+so a correct grouping could not be **executed**. `transport_coalition_v4_obsB.yaml`
+is the first config where both halves are present -- the mixer can be told who
+should team up, and the policy can see which package needs three robots.
+
+The ~15% tax does not contaminate that comparison: `qmix` runs inside the same
+ladder on the same observation and absorbs the same tax.
+
+**If the obsB ladder is null too, that is the result and we stop.** A second
+null on a config where the learner can finally see what it is graded on closes
+the observability explanation rather than leaving it open, which is a stronger
+negative than 3.35 on its own.

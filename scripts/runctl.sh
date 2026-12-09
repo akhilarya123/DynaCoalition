@@ -23,12 +23,27 @@ set -u
 cd "$(dirname "$0")/.."
 REPO=$PWD
 PY=$REPO/.venv/bin/python
-ENVCFG=configs/env/transport_coalition_v4_obs.yaml
-ROOT=experiments/obs_v4
+# Overridable so a second ladder can reuse this script without a fork:
+#   ENVCFG=... ROOT=... scripts/runctl.sh start
+ENVCFG=${ENVCFG:-configs/env/transport_coalition_v4_obs.yaml}
+ROOT=${ROOT:-experiments/obs_v4}
 PIDFILE=$ROOT/.pids
-ARMS="qmix oracle uniform_s full"
-STEPS=4000000
-ENVS=64
+ARMS=${ARMS:-"qmix oracle uniform_s full"}
+STEPS=${STEPS:-4000000}
+ENVS=${ENVS:-64}
+
+# Per-arm thread weights. `full` carries the GNN and is the slowest arm by far
+# (90 st/s vs qmix's 235 on the 3.38 ladder), so an even 4/4/4/4 split means
+# three arms idle for hours waiting on it. Weighting pulls the slowest arm in
+# from ~12.3h to ~10h without changing the total thread budget of 16.
+threads_for () {
+  case "$1" in
+    full)      echo "${TH_FULL:-5}" ;;
+    oracle)    echo "${TH_ORACLE:-4}" ;;
+    uniform_s) echo "${TH_UNIFORM:-4}" ;;
+    *)         echo "${TH_QMIX:-3}" ;;
+  esac
+}
 
 pids () { [ -f "$PIDFILE" ] && cut -d' ' -f2 "$PIDFILE" || true; }
 live () { for p in $(pids); do kill -0 "$p" 2>/dev/null && echo "$p"; done; }
@@ -36,16 +51,17 @@ live () { for p in $(pids); do kill -0 "$p" 2>/dev/null && echo "$p"; done; }
 launch () {                      # $1 = algo, $2 = extra flags
   local algo=$1 extra=${2:-}
   mkdir -p "$ROOT"
-  # Threads are read ONCE at process start, so 4 each is fixed for the run's
+  # Threads are read ONCE at process start, so the count is fixed for the run's
   # lifetime; freeing threads later does not speed a live process up.
-  OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 TORCH_NUM_THREADS=4 \
+  local nt; nt=$(threads_for "$algo")
+  OMP_NUM_THREADS=$nt MKL_NUM_THREADS=$nt TORCH_NUM_THREADS=$nt \
   setsid nohup "$PY" scripts/train.py \
       --env "$ENVCFG" --algo "configs/algo/${algo}.yaml" \
       --total-env-steps "$STEPS" --num-envs "$ENVS" \
       --run-root "$ROOT/$algo" --seed 0 $extra \
       >> "$ROOT/$algo.log" 2>&1 < /dev/null &
   echo "$algo $!" >> "$PIDFILE"
-  printf '  %-10s pid %-8s -> %s\n' "$algo" "$!" "$ROOT/$algo.log"
+  printf '  %-10s pid %-8s %2s thr -> %s\n' "$algo" "$!" "$nt" "$ROOT/$algo.log"
 }
 
 case "${1:-status}" in
@@ -53,7 +69,7 @@ case "${1:-status}" in
     extra=""; [ "$1" = resume ] && extra="--resume"
     [ "$1" = start ] && [ -n "$(live)" ] && { echo "already running; use status"; exit 1; }
     : > "$PIDFILE"
-    echo "[$1] env=$ENVCFG  steps=$STEPS  envs=$ENVS  threads=4/arm"
+    echo "[$1] env=$ENVCFG  steps=$STEPS  envs=$ENVS  root=$ROOT"
     for a in $ARMS; do launch "$a" "$extra"; done
     echo "  logs under $ROOT/, archived into results/ by scripts/archive_daemon.sh"
     ;;
