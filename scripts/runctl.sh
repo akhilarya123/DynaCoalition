@@ -83,8 +83,18 @@ case "${1:-status}" in
   pause)     for p in $(live); do kill -STOP "$p"; done; echo "paused: $(live | tr '\n' ' ')";;
   continue)  for p in $(live); do kill -CONT "$p"; done; echo "continued: $(live | tr '\n' ' ')";;
   stop)
-    for p in $(live); do kill -TERM "$p"; done
-    echo "sent TERM; checkpoints are on disk. 'resume' to continue."
+    # TERM alone is NOT enough if the arms are paused: a SIGSTOPped process
+    # leaves the signal pending and keeps holding its RAM. CONT after TERM so
+    # a paused ladder can be stopped without being unpaused by hand first.
+    for p in $(live); do kill -TERM "$p" 2>/dev/null; kill -CONT "$p" 2>/dev/null; done
+    for _ in $(seq 30); do [ -z "$(live)" ] && break; sleep 1; done
+    rem=$(live)
+    if [ -n "$rem" ]; then
+      echo "still up after 30s, sending KILL: $rem"
+      for p in $rem; do kill -KILL "$p" 2>/dev/null; done
+      sleep 2
+    fi
+    echo "stopped; checkpoints are on disk. 'resume' to continue."
     ;;
   status)
     printf '%-11s %-7s %-9s %-11s %s\n' ARM PID STATE STEP "d (last 8 evals)"
