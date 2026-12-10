@@ -71,6 +71,7 @@ case "${1:-status}" in
   start|resume)
     extra=""; [ "$1" = resume ] && extra="--resume"
     [ "$1" = start ] && [ -n "$(live)" ] && { echo "already running; use status"; exit 1; }
+    mkdir -p "$ROOT"          # before the pidfile: a fresh ROOT has no dir yet
     : > "$PIDFILE"
     echo "[$1] env=$ENVCFG  steps=$STEPS  envs=$ENVS  root=$ROOT"
     for a in $ARMS; do

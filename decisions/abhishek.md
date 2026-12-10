@@ -2431,3 +2431,70 @@ ladder on the same observation and absorbs the same tax.
 null on a config where the learner can finally see what it is graded on closes
 the observability explanation rather than leaving it open, which is a stronger
 negative than 3.35 on its own.
+
+## 3.40 Forcing superadditivity, and fixing the collapse, changed the structure but not the score
+
+3.39 ended with `oracle` ~= `uniform_s`: a *perfect* partition scored the same
+as a constant one. Before changing anything we audited the whole stack. **Six
+of eight hypotheses died under test**, and recording that matters more than the
+two that lived, because each had looked obviously right:
+
+| hypothesis | verdict | evidence |
+|---|---|---|
+| `g`'s elu nonlinearity is unreachable | **refuted** | 25% of units sit on the bent branch, min pre-activation -1.67 |
+| the GNN over-smooths | **refuted** | trained net keeps MORE agent spread than random init (0.355 vs 0.173) |
+| `b(s)` makes S redundant | **refuted** | `b(s)` std 0.21 against the coalition terms' 28.6 |
+| the TD gradient into S is misdirected | **refuted** | dQ_tot/dS: who-with-whom 18.6 > background 11.8 |
+| the curriculum suppresses S early | **refuted** | `mean_max_membership` rises monotonically through the anneal point |
+| sigma=0.5 disconnects the affinity graph | **refuted** | median W = 0.35, only 12% of pairs below 1e-4 |
+| `g` is near-linear over its operating range | **confirmed** | 0.19-0.52% deviation from a straight line |
+| `cap: 4.0` fails to oppose collapse | **confirmed** | binds on 45.4% of steps, collapse happens anyway |
+
+A probe that claimed `phi_k` had NO effect on the slot head was **wrong**: it
+sampled a single timestep where every slot was empty, so all `phi_k` were
+identical by construction. Measured across 5,521 timesteps with >=2 occupied
+slots, slopes vary ~31%. Lesson: probe where the thing you are measuring exists.
+
+**The two interventions.** `quadratic`: an explicit `relu(Q_k)^2` term with a
+softplus coefficient, forcing the curvature a threshold task needs (a package
+needs 3 agents or does not move AT ALL) while keeping dg/dq >= 0 so IGM holds.
+A test asserts the curved mixer is *more* partition-sensitive than the linear
+one. And `cap: 3.0` for the learned arm.
+
+**The structure moved a long way.**
+
+| | 3.39 `full` | 3.40 `full_sa` |
+|---|---|---|
+| ARI (contact) | +0.1486 | **+0.2424** |
+| shuffled floor | +0.0636 | +0.0717 |
+| timesteps all-in-one-slot | 64.0% | **15.9%** |
+| deliveries at 3.8M | 2.08 | 2.05 |
+
+The collapse broke. Performance did not move.
+
+**That is now TWO independent manipulations of partition quality with no
+performance response**: perfect-vs-constant (`oracle` vs `uniform_s`), and
+ARI 0.24-vs-0.15 (`full_sa` vs `full`). Partition quality varied across
+essentially its whole range, by two different mechanisms, and the task score
+never answered.
+
+**The one unresolved signal.** With the superadditive term, `oracle_sa` leads
+`uniform_s_sa` by +0.10 to +0.21 on wide end-of-training windows, where with
+linear `g` the gap is exactly 0.00. Correct sign, right magnitude. But a
+32-episode greedy eval puts the same gap at only **+0.09** (2.25 vs 2.16), well
+under half a standard error. **One seed per arm; there is no valid error bar.**
+Do not report the per-window sigmas: consecutive evals within a run are
+autocorrelated, so n=40 evals is not n=40 samples.
+
+**A confound to state, not bury.** `cap = N/2 = 3` coincides with this task's
+largest crew requirement. `cap_loss`'s own docstring forbids setting the cap
+from task knowledge. Some of the ARI gain may be the cap mechanically making
+groups of about the right size. A reader is entitled to ask.
+
+**A threat to our one positive claim.** At 4M every coalition arm has plateaued
+(slopes -0.29 to +0.09 deliveries/1M) but flat `qmix` is still climbing at
+**+0.84 del and +72 return per 1M**, sitting at 2.07 -- exactly where the
+coalition arms stopped. "CoalitionMix beats flat QMIX" was measured where one
+side had converged and the other had not. Extrapolating, qmix passes 3.0 by 6M.
+Until qmix is run to convergence the honest claim is **"converges faster,"
+not "performs better"** -- and it may yet be "to a lower ceiling."

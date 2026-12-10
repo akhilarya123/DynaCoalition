@@ -1,0 +1,2 @@
+[dc] uniform_s_sa_n6_s0 -> experiments/sa_ladder/uniform_s_sa/uniform_s_sa_n6_s0  (device=cpu, envs=64)
+[dc] done: 4019200 env steps in 23222.3s of training

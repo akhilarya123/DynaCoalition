@@ -1,0 +1,2 @@
+[dc] oracle_sa_n6_s0 -> experiments/sa_ladder/oracle_sa/oracle_sa_n6_s0  (device=cpu, envs=64)
+[dc] done: 4019200 env steps in 23211.2s of training
