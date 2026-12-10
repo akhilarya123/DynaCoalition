@@ -54,9 +54,21 @@ class MonotoneSlotNet(nn.Module):
     coalition's composition without breaking monotonicity in ``q``.
     """
 
-    def __init__(self, cond_dim: int, *, embed_dim: int = 32, hyper_hidden: int = 64) -> None:
+    def __init__(self, cond_dim: int, *, embed_dim: int = 32, hyper_hidden: int = 64,
+                 quadratic: bool = False) -> None:
         super().__init__()
         self.embed_dim = embed_dim
+        # 3.40: an EXPLICIT superadditive term. The elu branch above can curve
+        # -- 25% of its units sit on the bent side in a trained run -- but it
+        # learns a map that is straight to within 0.5% over the operating
+        # range, so a coalition's value is (near) proportional to the sum of
+        # its members' Q. That cannot express "this crew is worth much more
+        # once it reaches the size the package needs", which is the whole
+        # point of a coalition value. relu(q)^2 with a non-negative
+        # coefficient adds that curvature while keeping dg/dq >= 0, so IGM
+        # and decentralised greedy execution still hold.
+        self.quadratic = bool(quadratic)
+        self.hyper_c = nn.Linear(cond_dim, 1) if self.quadratic else None
         self.hyper_w1 = nn.Sequential(
             nn.Linear(cond_dim, hyper_hidden), nn.ReLU(), nn.Linear(hyper_hidden, embed_dim)
         )
@@ -70,7 +82,12 @@ class MonotoneSlotNet(nn.Module):
         w1 = torch.abs(self.hyper_w1(phi))
         w2 = torch.abs(self.hyper_w2(phi))
         b1 = self.hyper_b1(phi)
-        return (F.elu(q * w1 + b1) * w2).sum(-1, keepdim=True)
+        out = (F.elu(q * w1 + b1) * w2).sum(-1, keepdim=True)
+        if self.hyper_c is not None:
+            # softplus keeps c >= 0; relu(q) keeps the term inert for q < 0, so
+            # d/dq [c*relu(q)^2] = 2*c*relu(q) >= 0 everywhere.
+            out = out + F.softplus(self.hyper_c(phi)) * F.relu(q).pow(2)
+        return out
 
 
 class CoalitionMix(nn.Module):
@@ -82,6 +99,7 @@ class CoalitionMix(nn.Module):
         detach: bool = False,
         embed_dim: int = 32,
         hyper_hidden: int = 64,
+        quadratic: bool = False,
         agent_hidden_dim: int = 64,
         sigma: float = 0.5,
         knn: int = 6,
@@ -100,7 +118,8 @@ class CoalitionMix(nn.Module):
         )
 
         cond_dim = spec.state_dim + spec.x_dim + 1          # phi_k = (s, z_k, m_k)
-        self.g = MonotoneSlotNet(cond_dim, embed_dim=embed_dim, hyper_hidden=hyper_hidden)
+        self.g = MonotoneSlotNet(cond_dim, embed_dim=embed_dim, hyper_hidden=hyper_hidden,
+                                 quadratic=quadratic)
         self.g_bg = MonotoneSlotNet(spec.state_dim, embed_dim=embed_dim, hyper_hidden=hyper_hidden)
         self.w_head = nn.Sequential(                          # per-agent weight w_i >= 0
             nn.Linear(agent_hidden_dim + spec.state_dim, hyper_hidden), nn.ReLU(),
@@ -109,6 +128,32 @@ class CoalitionMix(nn.Module):
         self.b = nn.Sequential(                               # state baseline b(s)
             nn.Linear(spec.state_dim, hyper_hidden), nn.ReLU(), nn.Linear(hyper_hidden, 1)
         )
+
+    def _q_tot_for(self, s_mix, q_sel, h, x, s, *, _parts: bool = False):
+        """``Q_tot`` for an EXPLICIT membership matrix ``s_mix``.
+
+        Split out of :meth:`forward` so an analysis can hold the Q values and
+        the state fixed and vary only the partition -- the measurement 3.39
+        and 3.40 both turn on. ``forward`` is the only caller that needs the
+        intermediates, so everyone else just gets ``Q_tot``.
+        """
+        w = F.softplus(self.w_head(torch.cat([h, s.unsqueeze(2).expand(*h.shape[:-1], -1)], -1)))
+        weighted = (w.squeeze(-1) * q_sel).unsqueeze(-1)              # (B, T, N, 1)
+
+        q_k = (s_mix * weighted).sum(dim=2)                           # (B, T, K+1)
+        m_k = s_mix.sum(dim=2)                                        # (B, T, K+1)
+        z_k = torch.einsum("btnk,btnd->btkd", s_mix, x) / (m_k.unsqueeze(-1) + self.eps)
+
+        state = s.unsqueeze(2).expand(-1, -1, self.spec.k_slots, -1)  # slots 1..K
+        phi = torch.cat([state, z_k[:, :, 1:], m_k[:, :, 1:, None]], dim=-1)
+        q_slots = q_k[:, :, 1:, None]
+
+        # g(Q_k) - g(0): an empty slot contributes exactly zero
+        contrib = self.g(q_slots, phi) - self.g(torch.zeros_like(q_slots), phi)
+        background = self.g_bg(q_k[:, :, 0:1, None], s.unsqueeze(2))  # (B, T, 1, 1)
+
+        q_tot = self.b(s) + contrib.sum(dim=2) + background.squeeze(2)
+        return (q_tot, m_k, z_k) if _parts else q_tot
 
     def forward(
         self,
@@ -138,22 +183,7 @@ class CoalitionMix(nn.Module):
         # through m_k or z_k. The structure losses keep the raw S.
         s_mix = S.detach() if detach else S
 
-        w = F.softplus(self.w_head(torch.cat([h, s.unsqueeze(2).expand(*h.shape[:-1], -1)], -1)))
-        weighted = (w.squeeze(-1) * q_sel).unsqueeze(-1)              # (B, T, N, 1)
-
-        q_k = (s_mix * weighted).sum(dim=2)                           # (B, T, K+1)
-        m_k = s_mix.sum(dim=2)                                        # (B, T, K+1)
-        z_k = torch.einsum("btnk,btnd->btkd", s_mix, x) / (m_k.unsqueeze(-1) + self.eps)
-
-        state = s.unsqueeze(2).expand(-1, -1, self.spec.k_slots, -1)  # slots 1..K
-        phi = torch.cat([state, z_k[:, :, 1:], m_k[:, :, 1:, None]], dim=-1)
-        q_slots = q_k[:, :, 1:, None]
-
-        # g(Q_k) - g(0): an empty slot contributes exactly zero
-        contrib = self.g(q_slots, phi) - self.g(torch.zeros_like(q_slots), phi)
-        background = self.g_bg(q_k[:, :, 0:1, None], s.unsqueeze(2))  # (B, T, 1, 1)
-
-        q_tot = self.b(s) + contrib.sum(dim=2) + background.squeeze(2)
+        q_tot, m_k, z_k = self._q_tot_for(s_mix, q_sel, h, x, s, _parts=True)
 
         aux = {"W": fixed_affinity(p, sigma=self.sigma, knn=self.knn), "m": m_k, "z": z_k}
         return q_tot, S, aux

@@ -41,9 +41,9 @@ ENVS=${ENVS:-64}
 # from ~12.3h to ~10h without changing the total thread budget of 16.
 threads_for () {
   case "$1" in
-    full)      echo "${TH_FULL:-5}" ;;
-    oracle)    echo "${TH_ORACLE:-4}" ;;
-    uniform_s) echo "${TH_UNIFORM:-4}" ;;
+    full*)      echo "${TH_FULL:-5}" ;;
+    oracle*)    echo "${TH_ORACLE:-4}" ;;
+    uniform_s*) echo "${TH_UNIFORM:-4}" ;;
     *)         echo "${TH_QMIX:-3}" ;;
   esac
 }

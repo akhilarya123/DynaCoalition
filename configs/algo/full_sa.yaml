@@ -1,0 +1,24 @@
+name: full_sa
+# 3.40 learned arm: `quadratic: true` AND a tighter cap.
+#
+# TWO changes here, unlike the oracle/uniform_s arms, so attribution is weaker
+# for this arm specifically. Accepted deliberately: with the submission close,
+# one informative night beats a clean factorial we cannot finish (same call as
+# 3.38). The clean single-variable test lives in oracle_sa vs uniform_s_sa.
+#
+# THE CAP. 3.39 measured cap=4.0 binding on 45.4% of timesteps while the
+# collapse happened anyway: the largest slot mass sat at median 3.94, p90 4.54,
+# right against the limit, and ARI was 0.149 against a 0.064 shuffled floor.
+# cap=4 permits ONE coalition to hold 4 of 6 agents, so "everyone together" is
+# barely penalised and is what the net settles on. cap is the only term
+# opposing collapse (base.yaml).
+#
+# HONEST CAVEAT. The new cap is N/2 -- "no coalition may hold more than half
+# the team" -- which is a generic structural prior, not task knowledge. But for
+# N=6 that equals 3, which happens to coincide with this task's largest crew
+# requirement. We did not choose it for that reason, and the confound must be
+# stated in the writeup rather than hidden: a reader is entitled to ask whether
+# cap=3 leaked the answer.
+mixer:      { target: dc.mixers.coalition_mix:CoalitionMix, args: { detach: false, quadratic: true } }
+losses:
+  cap: 3.0

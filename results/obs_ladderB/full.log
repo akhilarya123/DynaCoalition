@@ -1,0 +1,6 @@
+/home/abhis/DynaCoalition/src/dc/train/loop.py:238: UserWarning: Converting a tensor with requires_grad=True to a scalar may lead to unexpected behavior.
+Consider using tensor.detach() first. (Triggered internally at /__w/pytorch/pytorch/torch/csrc/autograd/generated/python_variable_methods.cpp:820.)
+  stats["mean_max_membership"] = float(S.max(dim=-1).values.mean())
+/home/abhis/DynaCoalition/src/dc/train/loop.py:238: UserWarning: Converting a tensor with requires_grad=True to a scalar may lead to unexpected behavior.
+Consider using tensor.detach() first. (Triggered internally at /__w/pytorch/pytorch/torch/csrc/autograd/generated/python_variable_methods.cpp:820.)
+  stats["mean_max_membership"] = float(S.max(dim=-1).values.mean())

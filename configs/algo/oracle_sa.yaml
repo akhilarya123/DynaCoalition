@@ -1,0 +1,19 @@
+name: oracle_sa
+# 3.40 arm. Identical to oracle.yaml except `quadratic: true` on the mixer.
+#
+# WHY. The 3.39 ladder found oracle ~= uniform_s at 4M (2.48 vs 2.48 on training
+# evals, 2.41 vs 2.44 on 32 greedy episodes): a PERFECT partition performed the
+# same as a constant one. Probing the trained mixer ruled out the explanations
+# we expected -- the GNN does not over-smooth, b(s) is nearly flat, dQ_tot/dS
+# points MORE along who-with-whom than along background -- but found that g is
+# straight to within 0.5% over its operating range. A coalition's value is
+# therefore ~proportional to the sum of its members' Q, which cannot express
+# the threshold the task is built on: a package needs 3 agents or it does not
+# move AT ALL. `quadratic` adds relu(Q_k)^2 with a non-negative coefficient.
+#
+# S here is parameter-free (ground-truth contact labels), so NOTHING else about
+# this arm changes -- no structure loss applies, and the cap is irrelevant. The
+# oracle vs uniform_s comparison is therefore a clean one-variable test of the
+# superadditive term.
+membership: { target: dc.membership.oracle:OracleProvider, args: { check: true } }
+mixer:      { target: dc.mixers.coalition_mix:CoalitionMix, args: { detach: false, quadratic: true } }

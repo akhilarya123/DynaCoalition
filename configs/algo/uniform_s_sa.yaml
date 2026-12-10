@@ -1,0 +1,7 @@
+name: uniform_s_sa
+# 3.40 control. Identical to uniform_s.yaml except `quadratic: true`.
+# Constant S = 1/(K+1); nothing trains the memberships, so like oracle_sa the
+# ONLY difference from 3.39 is the superadditive term. If oracle_sa now beats
+# this and 3.39's oracle did not beat 3.39's uniform_s, the term is the cause.
+membership: { target: dc.membership.uniform_s:UniformProvider, args: {} }
+mixer:      { target: dc.mixers.coalition_mix:CoalitionMix, args: { detach: false, quadratic: true } }
