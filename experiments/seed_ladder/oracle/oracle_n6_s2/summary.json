@@ -1,0 +1,17 @@
+{
+  "algo": "oracle",
+  "seed": 2,
+  "n_agents": 6,
+  "env_steps": 3020800,
+  "train_seconds": 23825.66,
+  "td_loss": 4.214749336242676,
+  "grad_norm": 114.99832916259766,
+  "loss_cut": -0.5339372754096985,
+  "loss_cap": 0.004359375219792128,
+  "loss_sharp": 0.0,
+  "loss_temp": 0.14032477140426636,
+  "loss_bg": 0.2622525990009308,
+  "loss_total": 0.011356192640960217,
+  "mean_max_membership": 1.0,
+  "k_eff": 2.4708592891693115
+}
