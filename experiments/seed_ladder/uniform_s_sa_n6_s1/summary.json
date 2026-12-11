@@ -1,0 +1,17 @@
+{
+  "algo": "uniform_s_sa",
+  "seed": 1,
+  "n_agents": 6,
+  "env_steps": 3020800,
+  "train_seconds": 10654.199,
+  "td_loss": 4.040143966674805,
+  "grad_norm": 80.1603012084961,
+  "loss_cut": -1.0,
+  "loss_cap": 0.0,
+  "loss_sharp": 1.7917596101760864,
+  "loss_temp": 0.0,
+  "loss_bg": 0.1666666567325592,
+  "loss_total": 0.08792131394147873,
+  "mean_max_membership": 0.1666666716337204,
+  "k_eff": 5.0
+}
