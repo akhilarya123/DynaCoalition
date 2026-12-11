@@ -3,6 +3,18 @@
 Abhishek is running tiers 1–3 on his machine. This file is tiers 4–5.
 Pick the section matching your core count. **Read "Before you start" first.**
 
+**What Abhishek is running, so you don't duplicate it:**
+
+| tier | what | why |
+|---|---|---|
+| 1 | `qmix` extended 4M -> 6M | Flat QMIX had **not** converged when we stopped it — still climbing +0.84 deliveries/1M while every coalition arm had flattened at ~2.4. Until this finishes we **cannot** claim our method beats the baseline. It may turn out CoalitionMix just converges faster to a *lower* ceiling. |
+| 2 | `oracle` + `uniform_s`, seeds 1 and 2 | n=3 on the headline negative (perfect partition ≈ no partition) with the **linear** mixer. Your tier 4 is the same comparison with the **superadditive** mixer — together they make a 2x2. |
+| 3 | `nearest`, `poscluster`, `random_s`, `detached` at obsB | A dose–response curve: partition quality (ARI) on x, deliveries on y, across providers spanning ARI 0 to 1. If the slope is zero across 8 points, that is the single strongest figure in the report. |
+
+So: **he covers the linear-mixer row, you cover the superadditive row.** If you
+run out of time, the two `oracle_sa` / `uniform_s_sa` seeds are the priority —
+without them that row stays at n=1 and the 2x2 is lopsided.
+
 ---
 
 ## Where the context is
