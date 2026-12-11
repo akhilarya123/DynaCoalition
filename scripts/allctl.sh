@@ -31,8 +31,11 @@ case "${1:-status}" in
             echo "resume with: scripts/allctl.sh continue" ;;
   continue) n=0; for p in $(live); do kill -CONT "$p" && n=$((n+1)); done
             echo "continued $n run(s)." ;;
-  stop)     if [ -f "$WATCHER" ]; then w=$(cat "$WATCHER")
-              kill "$w" 2>/dev/null && echo "disarmed queue watcher $w (would have launched the next batch)"
+  stop)     if [ -f "$WATCHER" ]; then
+              for w in $(cat "$WATCHER"); do
+                kill "$w" 2>/dev/null && echo "disarmed queue watcher $w"
+              done
+              echo "(those would each have launched a further batch)"
             fi
             for p in $(live); do kill -TERM "$p" 2>/dev/null; kill -CONT "$p" 2>/dev/null; done
             for _ in $(seq 30); do [ -z "$(live)" ] && break; sleep 1; done
