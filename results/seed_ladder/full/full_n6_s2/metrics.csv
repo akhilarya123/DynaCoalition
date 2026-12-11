@@ -1,0 +1,1 @@
+run_id,algo,n_agents,seed,env_step,wall_clock_s,return_mean,return_std,packages_delivered,ari_contact,ari_all,switch_rate,grad_gnn_td,mean_max_membership,k_eff

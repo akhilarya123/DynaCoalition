@@ -2498,3 +2498,57 @@ coalition arms stopped. "CoalitionMix beats flat QMIX" was measured where one
 side had converged and the other had not. Extrapolating, qmix passes 3.0 by 6M.
 Until qmix is run to convergence the honest claim is **"converges faster,"
 not "performs better"** -- and it may yet be "to a lower ceiling."
+
+## 3.41 Seeds, a matched horizon, and the number that explains the whole week
+
+Three results closed on 11 Dec. **Quote these, not the single-seed numbers in
+3.39 and 3.40.**
+
+**1. The headline negative, now with an error bar.** `oracle` and `uniform_s`
+at three seeds, measured over the last 600k before 3M:
+
+| | seed 0 | seed 1 | seed 2 | across seeds |
+|---|---|---|---|---|
+| `oracle` (perfect partition) | 2.51 | 1.21 | 1.46 | **1.73 +- 0.69** |
+| `uniform_s` (constant 1/6) | 2.34 | 1.65 | 1.82 | **1.94 +- 0.36** |
+| gap | +0.17 | -0.44 | -0.35 | **-0.21 +- 0.33** |
+
+t = -1.11 on 2 df; |t| must exceed 4.30 for p<0.05. A **perfect** partition is
+not better than **no** partition, and in 2 of 3 seeds it is slightly worse.
+
+**2. The number that explains everything we got wrong this week.** `oracle`
+ranges 1.21 to 2.51 across seeds -- a factor of two -- while the between-arm
+effect is 0.21. **The seed noise is three times the effect size.** Every
+single-seed comparison we made, and every mid-training reversal we chased, sits
+inside that noise. Concretely: at 2.4M, seed 2 showed `oracle` 0.91 against
+`uniform_s` 1.80, a -0.89 gap that closed to -0.06 by 3M. Four separate times
+a mid-curve gap evaporated by plateau.
+
+**Methodological rule for the writeup: compare only at plateau, never
+mid-curve, and never on one seed.** On this task the honest statement is that
+any coalition-structure effect is smaller than the seed-to-seed noise floor.
+
+**3. Flat QMIX wins at a matched horizon.** 3.40 flagged that qmix had not
+converged at 4M. Run out to 6M it reaches **2.60 +- 0.26** against `full`'s
+**2.24 +- 0.23** at the same 6M. Every coalition arm is flat from 4M onward
+(`oracle` 2.41 -> 2.42 -> 2.42 through 4.9M; `uniform_s` 2.41 -> 2.41 -> 2.30);
+only qmix climbs (1.92 -> 2.16 -> 2.44 -> 2.48 over the same span).
+
+**DO NOT claim CoalitionMix beats flat QMIX.** The defensible claim is
+**"converges faster, plateaus lower."**
+
+**A prediction I got wrong.** I argued `full` would not improve with more steps,
+from its 0.00 del/1M slope. It went **2.08 -> 2.24** over 4M -> 6M. The
+more-parameters-need-more-steps argument has some support. But qmix gained
+**+0.53** over the same window against full's +0.16, so the extra 30k GNN
+parameters are not starved of training -- they are simply not buying anything.
+
+**Runs cancelled on evidence.** Five seed-0 extensions to 6M were abandoned
+after a reboot: their partial data (0.5-1.4M of extension each) already showed
+every coalition arm flat, so finishing them could not change the ordering.
+Checkpoints remain on disk.
+
+**Still n=1: the only positive.** The 3.40 collapse fix (ARI 0.149 -> 0.242,
+all-in-one-slot 64% -> 16%) has no replication. `full` and `full_sa` are running
+at **seed 2** -- deliberately not seed 1, which Akhil's 16-core instructions
+assign -- so the seeds compose rather than collide.
