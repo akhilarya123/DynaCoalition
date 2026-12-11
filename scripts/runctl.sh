@@ -27,12 +27,16 @@ PY=$REPO/.venv/bin/python
 #   ENVCFG=... ROOT=... scripts/runctl.sh start
 ENVCFG=${ENVCFG:-configs/env/transport_coalition_v4_obs.yaml}
 ROOT=${ROOT:-experiments/obs_v4}
-PIDFILE=$ROOT/.pids
+PIDFILE=${PIDFILE:-$ROOT/.pids}
 ARMS=${ARMS:-"qmix oracle uniform_s full"}
 STEPS=${STEPS:-4000000}
 # Arms listed here launch with --resume (pick up from their latest checkpoint)
 # while the rest start fresh. Lets one ladder mix a continued arm with new ones.
 RESUME_ARMS=${RESUME_ARMS:-}
+# Seed for every arm in this invocation. Run dirs are named <algo>_n<N>_s<SEED>,
+# so several seeds can share a ROOT without colliding; the LOGS would collide,
+# so they carry the seed too.
+SEED=${SEED:-0}
 ENVS=${ENVS:-64}
 
 # Per-arm thread weights. `full` carries the GNN and is the slowest arm by far
@@ -61,10 +65,10 @@ launch () {                      # $1 = algo, $2 = extra flags
   setsid nohup "$PY" scripts/train.py \
       --env "$ENVCFG" --algo "configs/algo/${algo}.yaml" \
       --total-env-steps "$STEPS" --num-envs "$ENVS" \
-      --run-root "$ROOT/$algo" --seed 0 $extra \
-      >> "$ROOT/$algo.log" 2>&1 < /dev/null &
+      --run-root "$ROOT/$algo" --seed "$SEED" $extra \
+      >> "$ROOT/${algo}_s${SEED}.log" 2>&1 < /dev/null &
   echo "$algo $!" >> "$PIDFILE"
-  printf '  %-10s pid %-8s %2s thr -> %s\n' "$algo" "$!" "$nt" "$ROOT/$algo.log"
+  printf '  %-10s pid %-8s %2s thr seed %s -> %s\n' "$algo" "$!" "$nt" "$SEED" "$ROOT/${algo}_s${SEED}.log"
 }
 
 case "${1:-status}" in
