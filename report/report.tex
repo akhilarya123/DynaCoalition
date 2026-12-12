@@ -1,4 +1,5 @@
 \documentclass[10pt,letterpaper]{article}
+\usepackage[T1]{fontenc}
 \usepackage[margin=1in]{geometry}
 \usepackage{times}
 \usepackage{amsmath,amssymb}
@@ -40,14 +41,15 @@
 			Across three seeds, handing the mixer a ground-truth \emph{oracle} partition
 			yields no advantage over a constant, uninformative uniform partition
 			($-0.21 \pm 0.33$ deliveries per episode). Switching to a superadditive mixer
-			gives the same result ($-0.30$ across two seeds). Direct diagnostics rule out
-			six potential implementation bugs. Repairing membership collapse raises
-			Adjusted Rand Index (ARI) by 63\% while leaving deliveries flat, and flat QMIX
-			run to a matched 6M-step budget outperforms every coalition variant. The main
-			obstacle is statistical: seed-to-seed variance is three times larger than the
-			gap between arms. This matches VAST's own ablation, where random grouping
-			performed as well as learned grouping in two of three domains and assignment
-			identity only mattered at 80 agents.
+			gives the same result ($-0.305$ across two seeds). Direct diagnostics rule out
+			six of eight candidate architectural failure modes. Repairing membership
+			collapse raises raw Adjusted Rand Index (ARI) by 63\% (and doubles ARI above
+			the shuffled baseline) while leaving deliveries flat, and flat QMIX run to a
+			matched 6M-step budget outperforms every coalition variant. The main obstacle
+			is statistical: seed-to-seed variance is three times larger than the gap
+			between arms. This matches VAST's own ablation, where random grouping performed
+			as well as learned grouping in two of three domains and assignment identity
+			only mattered at 80 agents.
 		\end{abstract}
 		\vspace{1em}
 	\end{@twocolumnfalse}
@@ -92,10 +94,10 @@
 	compared it against a constant, information-free uniform partition. On our
 	six-agent transport task, the two perform identically under both a linear
 	monotone mixer and a superadditive mixer. Section~\ref{sec:empirical} walks
-	through the six architectural bugs we checked and ruled out, a collapse fix
-	that raised ARI without moving deliveries, and an unmatched-horizon mistake we
-	caught late in the project that reversed our initial comparison against flat
-	QMIX.
+	through the eight architectural hypotheses we audited (six refuted, two
+	confirmed), a collapse fix that raised raw ARI without moving deliveries, and
+	an unmatched-horizon mistake we caught late in the project that reversed our
+	initial comparison against flat QMIX.
 	
 	\section{Related Work}
 	
@@ -259,13 +261,13 @@
 			\midrule
 			Optimizer & Adam & literature \\
 			Learning rate & $5\times10^{-4}$ & literature \\
-			TD($\lambda$) & 0.6 & literature \\
-			Discount $\gamma$ & 0.99 & standard \\
-			Gradient clip & 10.0 & standard \\
-			Target update $\tau$ & 0.005 (Polyak) & standard \\
+			TD($\lambda$) & $0.6$ & literature \\
+			Discount $\gamma$ & $0.99$ & standard \\
+			Gradient clip & $10.0$ & standard \\
+			Target update $\tau$ & $0.005$ (Polyak) & standard \\
 			Replay buffer & 1000 episodes & literature \\
 			Batch & 32 episodes & literature \\
-			Updates / 1k env steps & 4.0 & tuned \\
+			Updates / 1k env steps & $4.0$ & tuned \\
 			Parallel envs & 64 & throughput \\
 			$\epsilon$ schedule & $1.0 \to 0.05$, 50\% & literature \\
 			\midrule
@@ -276,12 +278,12 @@
 			\midrule
 			Softmax temperature & $2.0 \to 0.5$, late & tuned \\
 			$\beta_{\text{sharp}}$ & $-0.02 \to 0.05$, late & tuned \\
-			$\beta_{\text{cut}}$ & 0.01 & tuned \\
-			$\beta_{\text{cap}}$ & 0.5 & tuned \\
-			$\beta_{\text{temp}}$ & 0.01 & tuned \\
-			$\beta_{\text{bg}}$ & 0.05 & tuned \\
-			Capacity cap & 4.0 & tuned \\
-			Affinity $\sigma$ & 0.5 & tuned \\
+			$\beta_{\text{cut}}$ & $0.01$ & tuned \\
+			$\beta_{\text{cap}}$ & $0.5$ & tuned \\
+			$\beta_{\text{temp}}$ & $0.01$ & tuned \\
+			$\beta_{\text{bg}}$ & $0.05$ & tuned \\
+			Capacity cap & $4.0$ & tuned \\
+			Affinity $\sigma$ & $0.5$ & tuned \\
 			\bottomrule
 		\end{tabular}
 		\caption{Hyperparameters. Literature values follow \cite{hu2021rethinking} so
@@ -326,7 +328,7 @@
 	
 	\begin{figure*}[t]
 		\centering
-		\includegraphics[width=0.96\textwidth]{../figures/fig_seed_variance.png}
+		\includegraphics[width=0.96\textwidth]{../figures/fig_seed_variance_v2.png}
 		\caption{Seed-to-seed variance dominates partition identity. (a) Individual
 			learning curves for \texttt{oracle} and \texttt{uniform\_s} across three seeds
 			up to 3M steps, showing wide variation in takeoff timing. (b) Paired final
@@ -344,12 +346,12 @@
 			\multicolumn{5}{@{}l}{\emph{Linear mixer (2.4M--3.0M window)}} \\
 			oracle & 2.51 & 1.21 & 1.46 & $1.73 \pm 0.69$ \\
 			uniform\_s & 2.34 & 1.65 & 1.82 & $1.94 \pm 0.36$ \\
-			\textbf{gap} & $+0.17$ & $-0.44$ & $-0.35$ & $\mathbf{-0.21 \pm 0.33}$ \\
+			\textbf{gap} & $+0.17$ & $-0.44$ & $-0.36$ & $\mathbf{-0.21 \pm 0.33}$ \\
 			\midrule
 			\multicolumn{5}{@{}l}{\emph{Superadditive mixer (2.4M--3.0M window)}} \\
 			oracle\_sa & 2.11 & 0.73 & --- & 1.42 \\
-			uniform\_s\_sa & 1.97 & 1.48 & --- & 1.73 \\
-			\textbf{gap} & $+0.14$ & $-0.75$ & --- & $\mathbf{-0.30}$ \\
+			uniform\_s\_sa & 1.97 & 1.48 & --- & 1.725 \\
+			\textbf{gap} & $+0.14$ & $-0.75$ & --- & $\mathbf{-0.305}$ \\
 			\bottomrule
 		\end{tabular}
 		\caption{Deliveries per episode for \texttt{oracle} vs.\ \texttt{uniform\_s}.
@@ -387,7 +389,7 @@
 	
 	\begin{figure*}[t]
 		\centering
-		\includegraphics[width=0.96\textwidth]{../figures/fig_matched_horizon_6m.png}
+		\includegraphics[width=0.96\textwidth]{../figures/fig_matched_horizon_6m_v2.png}
 		\caption{Matched-horizon comparison up to 6M steps on seed 0. Coalition arms
 			learn faster early on and plateau by 4M (dashed line), while flat QMIX keeps
 			climbing and overtakes every coalition variant in both (a) packages delivered
@@ -426,11 +428,11 @@
 	graph-network parameters are not starved of samples; they are not paying for
 	themselves.
 	
-	\subsection{Auditing six candidate failure modes}
+	\subsection{Auditing eight candidate failure modes}
 	
 	After seeing \texttt{oracle} match \texttt{uniform\_s}, we tested eight
-	hypotheses for why the architecture might be ignoring $S$. Direct logging ruled
-	out six of them (Table~\ref{tab:audit}).
+	hypotheses for why the architecture might be ignoring $S$. Direct logging
+	refuted six and confirmed two (Table~\ref{tab:audit}).
 	
 	\begin{table}[t]
 		\centering\small
@@ -449,8 +451,9 @@
 			cap$=4.0$ fails to stop collapse & \textbf{Confirmed}: binds on 45.4\% of steps yet collapse persists \\
 			\bottomrule
 		\end{tabular}
-		\caption{Architecture audit. Six suspected bugs were eliminated by direct
-			measurement; two real issues were confirmed and repaired.}
+		\caption{Architecture audit of eight candidate failure modes. Six suspected
+			bugs were refuted by direct measurement; two real issues were confirmed and
+			repaired.}
 		\label{tab:audit}
 	\end{table}
 	
@@ -474,11 +477,12 @@
 	
 	\begin{figure*}[t]
 		\centering
-		\includegraphics[width=0.96\textwidth]{../figures/fig_collapse_vs_reward.png}
+		\includegraphics[width=0.96\textwidth]{../figures/fig_collapse_vs_reward_v2.png}
 		\caption{Repairing slot collapse changes partition structure without moving
-			reward (seed 0, $n=1$). (a) ARI rises 63\% above the shuffled-label floor while
-			all-in-one-slot collapse drops fourfold. (b) Deliveries for \texttt{full} and
-			\texttt{full\_sa} overlap throughout training (2.08 vs.\ 2.05 at 4M).}
+			reward (seed 0, $n=1$). (a) Raw ARI rises 63\% (and net ARI above the
+			shuffled-label floor roughly doubles) while all-in-one-slot collapse drops
+			fourfold. (b) Deliveries for \texttt{full} and \texttt{full\_sa} overlap
+			throughout training (2.08 vs.\ 2.05 at 4M).}
 		\label{fig:collapse}
 	\end{figure*}
 	
@@ -502,18 +506,21 @@
 	\end{table}
 	
 	Table~\ref{tab:ari} and Figure~\ref{fig:collapse} show the outcome. Slot
-	collapse dropped fourfold and ARI jumped 63\% above the shuffled baseline, yet
+	collapse dropped fourfold and raw ARI rose 63\% (from 0.1486 to 0.2424,
+	roughly doubling net ARI above the shuffled floor from 0.0850 to 0.1707), yet
 	deliveries stayed flat (2.08 vs.\ 2.05). Together with Table~\ref{tab:main},
 	two independent shifts in partition quality (oracle vs.\ uniform, and collapsed
 	vs.\ repaired) left task return unchanged.
 	
 	\subsection{Observability fixed the policy, not the partition}
 	
-	Earlier versions of the environment omitted package mass, crew requirements,
-	and other agents' velocities from the observations. Adding those channels
-	lifted flat QMIX from 0.69 to 2.20 deliveries without changing the gap between
-	\texttt{oracle} and \texttt{uniform\_s}. Partial observability had been
-	throttling the base policy rather than hiding a benefit of coalition mixing.
+	Earlier versions of the environment either omitted package mass and crew
+	requirements or indexed all four packages by fixed ID. Switching from the
+	fixed-identity layout to the distance-sorted 42-dimensional observation lifted
+	flat QMIX from 0.69 to 2.07 deliveries at 4M steps (reaching 2.60 by 6M)
+	without changing the gap between \texttt{oracle} and \texttt{uniform\_s}.
+	Observation design had been throttling the base policy rather than hiding a
+	benefit of coalition mixing.
 	
 	\section{Implementation Strengths and Limitations}
 	
@@ -549,9 +556,9 @@
 	memberships inside a monotone value mixer. On a six-agent transport task
 	verified to require coalitions and with full visibility of crew requirements, a
 	ground-truth oracle partition performed no better than a constant uniform
-	partition under both linear and superadditive mixers. Fixing slot collapse
-	raised ARI by 63\% with no change in deliveries, and flat QMIX beat every
-	coalition variant once run to a matched 6M-step horizon.
+	partition under both linear (three seeds) and superadditive (two seeds) mixers.
+	Fixing slot collapse raised raw ARI by 63\% with no change in deliveries, and
+	flat QMIX beat every coalition variant once run to a matched 6M-step horizon.
 	
 	This does not mean coalition factorization never helps. Rather, at six agents,
 	any gain from partition identity sits well below seed-to-seed variance, which
