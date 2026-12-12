@@ -99,59 +99,142 @@
 	an unmatched-horizon mistake we caught late in the project that reversed our
 	initial comparison against flat QMIX.
 	
-	\section{Related Work}
+	\section{Literature Survey}
 	
-	\paragraph{Value factorization.}
-	VDN \cite{sunehag2018vdn} sums individual utilities, while QMIX
-	\cite{rashid2018qmix} uses a hypernetwork conditioned on global state to produce
-	non-negative mixing weights, keeping decentralized execution consistent with
-	the joint argmax. QPLEX \cite{wang2021qplex} widens the representable value
-	class via duplex dueling. Implementation details matter heavily for QMIX: Hu et
-	al.\ \cite{hu2021rethinking} found that Adam, TD($\lambda$), slower $\epsilon$
-	decay, and larger replay buffers yield large gains over early baselines. We
-	used those settings so our flat QMIX baseline would not be artificially weak.
-	BenchMARL \cite{bettini2024benchmarl} also reported that off-the-shelf QMIX
-	underperforms on VMAS, reinforcing the need for careful baseline tuning.
+	\subsection{Akhil Arya's Survey}
 	
-	\paragraph{Grouping and sub-team factorization.}
-	VAST \cite{phan2021vast} is closest to our setup. It sums utilities inside
-	variable sub-teams and mixes sub-team totals with VDN, QMIX, or QTRAN. In its
-	assignment ablation (comparing random, fixed, spatial, and meta-gradient
-	grouping), every variant including random assignment beat flat baselines by
-	similar amounts in two of three domains. Assignment identity only separated
-	methods in Battle at 80 agents, and at 4 agents flat QTRAN matched VAST.
-	Because VAST targeted large swarms (up to 800 agents), its results give useful
-	context for our six-agent study.
+	\paragraph{Value-factorization foundations.}
+	Sunehag et al.\ proposed value-decomposition networks, which write the team
+	action-value as a sum of per-agent utilities learned from the shared team
+	reward \cite{sunehag2018vdn}. We keep an additive structure but sum over
+	coalition contributions rather than agents; because a linear coalition mixer
+	would reduce to a state-weighted sum of utilities, we use VDN as a
+	sanity-check baseline and make our mixer nonlinear so that coalitions can
+	model interactions among their members. Rashid et al.\ introduced QMIX, which
+	mixes utilities with a state-conditioned hypernetwork whose non-negative
+	weights enforce monotonicity and preserve decentralized greedy action
+	selection \cite{rashid2018qmix}. We reuse this monotonicity argument and the
+	same agent network and take QMIX as our primary baseline, but QMIX has a
+	single flat global mixer, whereas we route utilities through learned soft
+	coalitions and a shared coalition-level mixer.
 	
-	GoMARL \cite{zang2023gomarl} pairs two-level group factorization with a
-	select-and-kick-out heuristic that shifts low-contribution agents until groups
-	stabilize. HYGMA \cite{liu2025hygma} builds time-varying hypergraphs from
-	periodic spectral clustering of state histories. GACG \cite{duan2024gacg}
-	groups agents from observation histories to guide coordination-graph
-	communication and behavioral similarity. DCMGA \cite{wang2026dcmga} switches
-	between local and global cooperation using a learned partner-count threshold.
-	In each case, grouping comes from heuristics, periodic clustering, or auxiliary
-	losses rather than directly from the TD value objective.
+	\paragraph{Grouping inside value factorization.}
+	Phan et al.\ argued that flat factorization becomes a bottleneck as teams grow
+	and proposed VAST, which factorizes values over sub-teams that can change over
+	time and linearly decomposes each sub-team value to its members
+	\cite{phan2021vast}. We share the idea of time-varying sub-team factorization
+	and include VAST with spatial assignment as a baseline, but VAST assigns
+	agents to hard sub-teams through a separate assignment strategy (including a
+	learned meta-gradient strategy), whereas our soft memberships are recomputed
+	every step and can be trained directly by the TD loss, which we test with a
+	detached ablation. Zang et al.\ proposed GoMARL, which learns grouping without
+	domain knowledge, factorizes joint action-values into group-wise values, and
+	adds hierarchical control so agents in one group specialize in similar
+	policies \cite{zang2023gomarl}. This is the closest value-factorization
+	precedent for learned groups, but GoMARL adjusts hard groups during training
+	with a dedicated select-and-kick-out mechanism and is evaluated on SMAC and
+	Google Research Football, whereas we use soft memberships recomputed every
+	step inside a monotone mixer and measure grouping quality against ground-truth
+	package labels on VMAS.
 	
-	\paragraph{Game-theoretic credit assignment.}
-	Other methods borrow from cooperative game theory. SHAQ \cite{wang2022shaq} and
-	SQDDPG \cite{wang2020sqddpg} bring Shapley value approximations into Q-learning
-	and actor-critic updates. The Owen value \cite{owen1977values} generalizes
-	Shapley values to games with \emph{a priori} unions, separating inter-coalition
-	and intra-coalition credit. More recent work applies nucleolus-based credit
-	assignment to promote small effective coalitions \cite{nucleolus2025}.
+	\paragraph{Structure learning and coalition theory.}
+	Bianchi et al.\ introduced MinCutPool, a graph-pooling layer in which a GNN
+	produces soft cluster assignments trained by a relaxation of the normalized
+	cut plus an orthogonality loss that favors balanced clusters
+	\cite{bianchi2020mincutpool}. We borrow the normalized-cut objective on a
+	fixed, distance-based, kNN-masked affinity graph to give our memberships
+	structure, but we drop the orthogonality term because transport has uneven and
+	empty coalitions, and our assignments are additionally shaped by an RL value
+	loss. Wang et al.\ proposed SHAQ, which derives a Shapley-value-based
+	decomposition of the global Q-value together with a Bellman optimality
+	equation for it \cite{wang2022shaq}. Like our coalition mixer, SHAQ studies
+	how team value is attributed to agents through coalitions, but its credit
+	comes from marginal contributions over coalitions of agents, whereas we learn
+	a small number of soft coalitions end to end and keep a simple monotone mixer.
+	Owen extended the Shapley value to games with \emph{a priori} unions, dividing
+	payoff between unions and then within them \cite{owen1977values}. This
+	two-level accounting parallels our pool-within-then-combine-across design, but
+	Owen takes the union structure as given and distributes payoff, while we learn
+	the unions for value estimation.
 	
-	\paragraph{Environments and evaluation.}
-	We built our scenario in VMAS \cite{bettini2022vmas}, a vectorized PyTorch
-	simulator with a cooperative \texttt{transport} task. We skipped SMACv2
-	\cite{ellis2023smacv2} because its procedural maps do not let us directly set
-	the required coalition size. HECOGrid \cite{liu2023saf} does expose a
-	coordination-level knob $c$ for how many agents must occupy a treasure
-	together, and we highlight it as a next step in Section~\ref{sec:conclusion}.
-	Our structure losses adapt the normalized-cut and orthogonality penalties from
-	MinCutPool \cite{bianchi2020mincutpool}. We score partition alignment with
-	Adjusted Rand Index (ARI) \cite{hubert1985ari} and report across-seed spread
-	rather than single-seed point estimates \cite{agarwal2021rliable}.
+	\paragraph{Algorithmic context, benchmark, and tooling.}
+	Yu et al.\ showed that PPO with a centralized value function performs
+	competitively with or better than off-policy methods on several cooperative
+	benchmarks, including SMAC \cite{yu2022mappo}. We share the cooperative CTDE
+	setting but use off-policy value factorization with the grouping built into
+	the mixer, and MAPPO serves only as a literature comparison. Samvelyan et al.\
+	introduced SMAC, a suite of StarCraft II micromanagement tasks for
+	decentralized cooperative control that is the standard testbed for QMIX-family
+	methods \cite{samvelyan2019smac}. It is our optional secondary validation, but
+	our primary environment instead exposes explicit temporary task groups, which
+	SMAC does not provide. Bettini et al.\ presented BenchMARL, a library that
+	trains many MARL algorithms on VMAS, SMACv2, and other environments under
+	standardized, reproducible configurations, and whose VMAS benchmarks found
+	Q-learning methods such as VDN and QMIX to perform suboptimally
+	\cite{bettini2024benchmarl}. We use its QMIX and VDN setups as reference
+	configurations and tune our QMIX baseline carefully in light of this finding,
+	but BenchMARL has no coalition-based mixing, so the mixer, ground-truth
+	coalition labels, and grouping metrics are new in our project.
+	
+	\subsection{Abhishek Sharma's Survey}
+	
+	\paragraph{Expressivity of factorization.}
+	Wang et al.\ proposed QPLEX, which encodes the Individual-Global-Max condition
+	as constraints on advantage functions through a duplex dueling architecture,
+	giving a richer factorization class than QMIX's \cite{wang2021qplex}. Like
+	QPLEX, we keep greedy execution consistent with the factorized value, but we
+	use the simpler monotone form and place our novelty in the grouping; because a
+	sum of per-coalition scalar functions is more restrictive than a flat mixer,
+	we add per-agent weights and coalition size.
+	
+	\paragraph{Dynamic grouping and group-aware graphs.}
+	Liu and Li proposed HYGMA, which builds time-varying hypergraphs by spectral
+	clustering of agents' state histories and processes them with
+	attention-enhanced hypergraph networks under a task-plus-structure objective
+	\cite{liu2025hygma}. We also use state-dependent groups with a structural
+	regularizer, but HYGMA's clustering is a separate step, whereas our
+	memberships sit inside the value mixer and receive the TD gradient. Duan et
+	al.\ proposed a group-aware coordination graph that captures pairwise
+	cooperation needs and group-level dependencies between agents
+	\cite{duan2024gacg}. We also relate agents beyond pairs through a graph, but
+	ours is used only during training to form coalitions for the mixer. Vora et
+	al.\ proposed SCOUT, which resamples soft groups every $K$ steps via
+	Gumbel-Softmax to guide communication and maps group values to per-agent
+	values through the soft assignments \cite{vora2026scout}. We likewise use soft
+	groups only in training, but SCOUT is an actor-critic communication method
+	with groups fixed over macro-steps, while ours is value factorization with
+	per-step memberships and no communication. Wang et al.\ proposed DCMGA, which
+	switches agents between global and local cooperation based on their number of
+	cooperative partners and aggregates information within groups, evaluated on
+	SMACv2 and Battles \cite{wang2026dcmga}. We share the goal of adaptive
+	grouping but isolate one question, whether the TD signal should shape the
+	grouping, using ground-truth group labels.
+	
+	\paragraph{Credit assignment and coalition theory.}
+	Shapley defined a player's value as its average marginal contribution over
+	orderings of the players, the unique rule satisfying a set of fairness axioms
+	\cite{shapley1953value}. This underlies attributing team value through
+	coalitions, but we do not compute marginal contributions; learned coalitions
+	and non-negative agent weights set each agent's share of $Q_{\text{tot}}$. Li
+	et al.\ proposed Shapley counterfactual credits, which estimate each agent's
+	credit from Monte Carlo approximations of Shapley values over coalitions of
+	agents, evaluated on StarCraft II \cite{li2021shapley}. We share the view
+	that coalitions are the right unit for credit, but we learn a few soft
+	coalitions inside a monotone mixer and avoid sampling coalitions.
+	
+	\paragraph{Environment, benchmark, and evaluation.}
+	Bettini et al.\ introduced VMAS, a vectorized PyTorch multi-agent simulator
+	that includes a package transport scenario \cite{bettini2022vmas}. It is our
+	primary environment, but we modify transport to use several respawning packages
+	with explicit ground-truth coalition labels. Ellis et al.\ introduced SMACv2,
+	which adds procedurally generated, stochastic scenarios to SMAC after finding
+	that many SMAC tasks can be solved by open-loop policies
+	\cite{ellis2023smacv2}. It suits our optional secondary check, but it has no
+	temporary ground-truth groups for measuring grouping quality. Agarwal et al.\
+	showed that point estimates over a few runs can mislead and proposed
+	interquartile means and stratified bootstrap confidence intervals for
+	reporting RL results \cite{agarwal2021rliable}. We follow this protocol and,
+	with five seeds, also report per-seed curves and paired differences.
 	
 	\section{Approach and Implementation}
 	
@@ -448,7 +531,7 @@
 			$\sigma$ disconnects affinity graph & \textbf{Refuted}: median edge weight $W = 0.35$ \\
 			\midrule
 			$g$ is near-linear over its range & \textbf{Confirmed}: 0.19--0.52\% deviation from linear \\
-			cap$=4.0$ fails to stop collapse & \textbf{Confirmed}: binds on 45.4\% of steps yet collapse persists \\
+			cap $= 4.0$ fails to stop collapse & \textbf{Confirmed}: binds on 45.4\% of steps yet collapse persists \\
 			\bottomrule
 		\end{tabular}
 		\caption{Architecture audit of eight candidate failure modes. Six suspected
