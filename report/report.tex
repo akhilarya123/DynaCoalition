@@ -9,8 +9,6 @@
 \usepackage{multicol}
 \usepackage{balance}
 \usepackage{microtype}
-% Two-column text with long \texttt identifiers (uniform\_s\_sa) overflows
-% unless TeX is allowed to stretch interword space and break inside them.
 \tolerance=2000
 \emergencystretch=3em
 \hyphenpenalty=200
@@ -19,625 +17,558 @@
 \makeatother
 
 \title{\vspace{-1.5em}\textbf{DynaCoalition: Should the Reward Signal Decide\\
-Who Groups With Whom?}\\
-\large A Controlled Negative Result in Coalition-Structured Value Factorization}
+		Who Groups With Whom?}\\
+	\large A Controlled Negative Result in Coalition-Structured Value Factorization}
 \author{Akhil Arya \quad\quad Abhishek Sharma\\
-\normalsize CS839 --- University of Wisconsin--Madison\\
-\normalsize \texttt{aarya7@wisc.edu} \quad \texttt{sharma347@wisc.edu}}
+	\normalsize CS839 --- University of Wisconsin--Madison\\
+	\normalsize \texttt{aarya7@wisc.edu} \quad \texttt{sharma347@wisc.edu}}
 \date{December 2026}
 
 \begin{document}
-\twocolumn[
-\begin{@twocolumnfalse}
-\maketitle
-\begin{abstract}
-\noindent
-Cooperative multi-agent value factorization distributes a single team reward
-over many agents. Methods such as VAST and GoMARL improve on flat
-factorization by first partitioning agents into sub-teams, which raises a
-question those papers do not settle: \emph{what should decide the partition?}
-We built DynaCoalition, a QMIX variant whose soft, state-dependent coalition
-memberships are trained directly by the temporal-difference loss, and tested
-it on a transport task that we verified independently requires coalitions ---
-a scripted correct-assignment policy beats an organized swarm by
-$1.79\times$. Our central finding is negative and, we argue, informative: a
-\emph{perfect} partition supplied by an oracle performs no better than a
-\emph{constant} uniform partition carrying no information at all
-($-0.21 \pm 0.33$ deliveries over three seeds), and the same holds under a
-second, superadditive mixer architecture ($-0.30$, two seeds). We rule out
-six candidate explanations by direct measurement, show that fixing the
-membership network's collapse improves partition quality by 63\% in Adjusted
-Rand Index without moving task performance at all, and find that flat QMIX
-run to a matched horizon \emph{beats} every coalition variant. The decisive
-quantity is a noise floor: seed-to-seed variance is three times the size of
-the effect we were trying to measure. Our result is consistent with VAST's
-own ablation, in which random grouping matched learned grouping in two of
-three domains and assignment identity mattered only at eighty agents.
-\end{abstract}
-\vspace{1em}
-\end{@twocolumnfalse}
-]
-
-\section{Introduction}
-
-A cooperative multi-agent system receives one reward for what the team
-accomplishes, but learning requires some notion of what each agent
-contributed. Value factorization answers this by writing the joint action
-value $Q_{\text{tot}}$ as a monotone function of per-agent utilities
-$Q_i$, so that each agent can act greedily on its own utility while the team
-value is trained end to end. VDN \cite{sunehag2018vdn} sums the utilities;
-QMIX \cite{rashid2018qmix} mixes them through a state-conditioned monotone
-hypernetwork; QPLEX \cite{wang2021qplex} relaxes monotonicity while preserving
-the individual-global-max property.
-
-All of these are \emph{flat}: every agent enters one mixer at once. As teams
-grow, the credit assigned to any individual becomes a vanishing share of a
-single scalar, and the mixer must disentangle contributions that may have
-nothing to do with one another. A natural response is to group agents first.
-VAST \cite{phan2021vast} factorizes over sub-teams; GoMARL
-\cite{zang2023gomarl} learns groups automatically; HYGMA
-\cite{liu2025hygma} clusters agent histories spectrally. These papers
-establish \emph{that} grouping helps.
-
-They leave open a different question, and it is the one this project asks:
-\textbf{given that grouping helps, what should decide the groups?} VAST's
-assignment is produced by a separate strategy --- random, fixed, spatial, or a
-learned meta-gradient policy --- that sits outside the value loss. GoMARL's
-groups are adjusted by a select-and-kick-out heuristic and settle during
-training. HYGMA's clustering runs periodically, outside the learning
-objective. In none of these does the team's own reward signal shape the
-grouping \emph{through} the value function.
-
-DynaCoalition does. We place a soft membership matrix inside the mixer, so
-that the temporal-difference gradient flows into the network that decides who
-is grouped with whom. The memberships are recomputed at every timestep,
-exist only during training, and never affect how agents act: at execution
-time each agent is still greedy on its own $Q_i$, exactly as in QMIX. To our
-knowledge no prior method learns soft, state-dependent coalition memberships
-trained directly by the value loss, and none evaluates that choice against an
-\emph{oracle} partition.
-
-That oracle control is what makes our negative result worth reporting.
-A method that fails to learn structure can always be accused of simply not
-having learned it well enough. We instead \emph{give} one arm the
-ground-truth partition and compare it against an arm given a constant,
-information-free partition. The two perform the same. The ceiling on what
-perfect grouping information is worth, on this task at six agents, is
-approximately zero --- and we show this under two different mixer
-architectures, with seeds, against a task we verified independently demands
-coalitions.
-
-We report this plainly because the alternative conclusions available to us
-were not supported. Section~\ref{sec:empirical} documents six mechanisms we
-hypothesized and then refuted by measurement, a membership collapse we
-successfully repaired without any effect on reward, and an error of our own
---- comparing a converged baseline against unconverged treatments --- that we
-caught and corrected, reversing the one positive claim we had been prepared
-to make.
-
-\section{Related Work}
-
-\paragraph{Value factorization.}
-The line begins with VDN \cite{sunehag2018vdn}, which represents
-$Q_{\text{tot}}$ as a sum of per-agent utilities, and QMIX
-\cite{rashid2018qmix}, which replaces the sum with a monotone mixing network
-whose weights are produced by a hypernetwork conditioned on the global state.
-Monotonicity guarantees that the argmax of the joint value decomposes into
-per-agent argmaxes, which is what permits decentralized greedy execution.
-QPLEX \cite{wang2021qplex} achieves a richer, duplex dueling factorization
-while preserving the same property. A practical thread running alongside this
-work concerns implementation: Hu et al.\ \cite{hu2021rethinking} show that
-QMIX's reported performance improves substantially with Adam, TD($\lambda$),
-longer $\epsilon$ decay, and larger replay buffers, and we adopt those
-settings for our baseline so that the comparison is against a properly tuned
-QMIX rather than a weak one. BenchMARL \cite{bettini2024benchmarl} reports
-that Q-learning methods including QMIX perform suboptimally on VMAS
-specifically, which further motivated careful tuning on our part.
-
-\paragraph{Grouping and sub-team factorization.}
-VAST \cite{phan2021vast} is the closest prior work. It factorizes the team
-value over sub-teams whose membership may vary over time; each sub-team's
-value is the sum of its members' utilities, and a standard operator (VDN,
-QMIX, or QTRAN) combines the sub-team values. Crucially for us, VAST
-evaluates four different assignment strategies --- random, fixed, spatial,
-and a learned meta-gradient policy --- and reports that in two of its three
-domains \emph{all} variants, including random assignment, outperformed the
-best flat baseline by similar margins. Assignment identity separated the
-methods in only one domain, Battle with eighty agents. VAST's agent counts
-are four, sixteen, twenty, eighty, two hundred and eight hundred; at the
-smallest setting flat QTRAN was competitive with VAST itself. The paper's
-stated motivation is scalability: its authors deliberately chose domains that
-scale to large $N$, observing that benchmarks such as StarCraft were limited
-to fewer than thirty agents. This matters for interpreting our own result,
-which is obtained at six agents.
-
-GoMARL \cite{zang2023gomarl} learns groups without domain knowledge using a
-two-level, group-wise factorization and hierarchical control, so that agents
-in a group specialize in similar policies. Its groups change through a
-select-and-kick-out scheme in which low-contribution agents are moved out,
-and they settle during training rather than being recomputed each step.
-HYGMA \cite{liu2025hygma} builds time-varying hypergraphs by spectral
-clustering of agents' state histories, processed with attention-enhanced
-hypergraph networks; the clustering runs periodically and outside the
-learning objective. GACG \cite{duan2024gacg} forms hard groups from
-observation histories and uses them for communication within a coordination
-graph plus a loss encouraging group members to behave similarly, which is a
-different mechanism from value factorization over learned coalitions. DCMGA
-\cite{wang2026dcmga} switches agents between global and local cooperation
-according to how many cooperative partners they have relative to a learnable
-threshold. Across all of these, the grouping mechanism is either heuristic,
-periodic, or trained by an objective other than the value loss --- which is
-precisely the gap DynaCoalition was designed to probe.
-
-\paragraph{Game-theoretic credit assignment.}
-A parallel literature assigns credit using cooperative game theory rather
-than a learned mixer. SHAQ \cite{wang2022shaq} derives a Shapley-based
-decomposition of $Q_{\text{tot}}$ with an accompanying Shapley-Bellman
-optimality equation, and SQDDPG \cite{wang2020sqddpg} uses Shapley Q-values
-in an actor-critic setting. The Owen value \cite{owen1977values} generalizes
-the Shapley value to players organized into a priori unions, averaging over
-joining orders in which union members join together, and therefore captures
-contributions both between and within unions --- a natural formalism for
-coalition-structured credit, and one we considered before settling on a
-learned mixer. More recent work applies nucleolus-based credit assignment to
-encourage multiple small effective coalitions \cite{nucleolus2025}.
-
-\paragraph{Environments and tooling.}
-Our task is built on VMAS \cite{bettini2022vmas}, a vectorized PyTorch
-simulator that ships a \texttt{transport} scenario in which agents push
-packages toward a goal. SMACv2 \cite{ellis2023smacv2} was considered and
-rejected for this project because its procedurally generated scenarios do not
-expose a controllable coalition-size requirement. HECOGrid, introduced
-alongside the Stateful Active Facilitator \cite{liu2023saf}, does expose
-exactly such a control --- a \emph{coordination level} $c$ setting how many
-agents must occupy a treasure simultaneously --- and we return to it in
-Section~\ref{sec:conclusion}. Our structure losses borrow the normalized-cut
-relaxation and orthogonality term from MinCutPool
-\cite{bianchi2020mincutpool}. We use the Adjusted Rand Index
-\cite{hubert1985ari} to compare learned partitions against ground truth, and
-we follow the spirit, though given our seed budget not the full apparatus, of
-rliable \cite{agarwal2021rliable} in reporting variability rather than point
-estimates.
-
-\section{Approach and Implementation}
-
-\subsection{The CoalitionMix operator}
-
-Let $N$ agents produce utilities $Q_i$ and let $S \in \mathbb{R}^{N \times
-(K+1)}$ be a soft membership matrix whose rows sum to one. Column $0$ is a
-\emph{background slot} meaning ``in no coalition''; columns $1 \ldots K$ are
-coalition slots. We pool utilities within slots,
-\begin{equation}
-Q_k \;=\; \sum_i S_{ik}\, w_i\, Q_i ,
-\end{equation}
-where $w_i \ge 0$ is a learned per-agent weight, and combine the slot values
-through a shared monotone network $g$:
-\begin{equation}
-\label{eq:qtot}
-Q_{\text{tot}} = b(s) + \sum_{k \ge 1}\!\big[g(Q_k;\phi_k) - g(0;\phi_k)\big]
-                + g_{\text{bg}}(Q_0; s).
-\end{equation}
-The conditioning is $\phi_k = (s, z_k, m_k)$, where $z_k$ is the mean agent
-feature within slot $k$ and $m_k$ its total mass. Three design choices
-deserve comment. A \emph{single shared} $g$ is applied to every slot because
-slot labels are arbitrary and may permute between timesteps, so a per-slot
-mixer would be ill-posed. \emph{Subtracting} $g(0;\phi_k)$ makes an empty
-slot contribute exactly zero. The background slot receives its own head
-$g_{\text{bg}}$ \emph{without} the zero-subtraction, so that agents in no
-coalition still receive a TD gradient rather than being silently excluded
-from learning.
-
-Monotonicity of $g$ in $Q_k$ preserves the individual-global-max property, so
-decentralized greedy execution remains valid; coalitions affect credit
-assignment during training only.
-
-\subsection{Membership providers as a controlled ladder}
-
-The experiment is organized around swapping only the component that produces
-$S$, holding everything else fixed:
-
-\begin{itemize}\itemsep1pt
-\item \textbf{full} --- a graph network over a distance-based affinity graph;
-the TD gradient reaches it.
-\item \textbf{detached} --- identical, but $S$ is stop-gradiented into the
-mixer, so only the structure losses shape it.
-\item \textbf{oracle} --- one-hot ground-truth contact labels. Parameter-free.
-\item \textbf{uniform\_s} --- constant $1/(K{+}1)$ in every cell.
-Parameter-free, carries no information.
-\item \textbf{random\_s}, \textbf{nearest}, \textbf{poscluster} --- further
-parameter-free controls spanning intermediate partition quality.
-\item \textbf{qmix} --- flat QMIX, no $S$ at all.
-\end{itemize}
-
-The pairing that carries the paper is \textbf{oracle} versus
-\textbf{uniform\_s}. Both are parameter-free, so no structure loss applies to
-either and nothing is being learned about the partition in either arm. The
-sole difference is whether the partition handed to the mixer is correct or
-meaningless. Any gap between them is an upper bound on what partition
-information can be worth.
-
-\subsection{The task, and evidence that it needs coalitions}
-
-Six agents push four packages to a goal in a VMAS-based transport scenario.
-Packages require crews of $[1,2,3,3]$ agents: a package whose stiction crew
-is three cannot be moved by two agents at all. Masses scale with the crew
-requirement and the delivery bonus is mass-scaled. The horizon is 400 steps.
-
-A task that merely \emph{permits} coalitions would make the whole experiment
-vacuous, so we validated the task independently with scripted, non-learning
-policies. An \texttt{assign} policy splits agents into correct crews and
-sends each crew to its own package; \texttt{partition} sends every agent to
-its own nearest package, spreading without grouping; \texttt{swarm} sends all
-agents to the nearest package as one blob. At the reward scale our arms
-actually trained on, \texttt{assign} beats \texttt{partition} by
-$\mathbf{1.83\times}$ and \texttt{swarm} by $\mathbf{1.79\times}$. The gate
-also discriminates: an earlier version of the task was rejected during
-development precisely because \texttt{swarm} beat \texttt{assign}.
-
-\subsection{Observation space}
-
-An earlier iteration of this project found that neither the policy nor the
-membership network could observe the quantity they were being graded on. We
-corrected this. Each agent now observes 42 numbers: its own position and
-velocity (4); for each of the \emph{two nearest} packages, the relative
-position to itself and to the goal, the package velocity, the required crew,
-the mass, and whether it is currently touching it ($2 \times 9 = 18$); and
-for each of the five other agents, relative position and velocity
-($5 \times 4 = 20$). The membership network additionally receives a
-10-dimensional per-agent feature vector carrying the same crew, mass and
-contact channels.
-
-Packages are \emph{distance-sorted} rather than identity-indexed. We tested
-the alternative --- a fixed-identity block over all four packages --- and it
-was catastrophic, reducing deliveries from 2.38 to 0.69. The ``thing nearest
-me'' ordering is a load-bearing inductive bias, and attributes ride on it
-perfectly well without stable identity.
-
-\subsection{Hyperparameters and how they were chosen}
-
-Table~\ref{tab:hparams} lists every value. Provenance falls into three
-classes. Values marked \emph{tuned} we selected ourselves, by the stated
-reasoning. Values marked \emph{literature} follow the QMIX implementation
-study of Hu et al.\ \cite{hu2021rethinking}, which we adopted wholesale
-rather than re-deriving, specifically so that our flat QMIX baseline would be
-a strong one. Values marked \emph{contract} were fixed by design decisions
-recorded before any runs, to prevent task knowledge leaking into
-hyperparameters: in particular $K = N/2$, which must never equal the number
-of packages $M = N/3$, since choosing $K = M$ would hand the method the
-answer it is supposed to discover.
-
-\begin{table}[t]
-\centering\small
-\begin{tabular}{@{}lll@{}}
-\toprule
-Parameter & Value & Provenance \\
-\midrule
-Optimizer & Adam & literature \\
-Learning rate & $5\times10^{-4}$ & literature \\
-TD($\lambda$) & 0.6 & literature \\
-Discount $\gamma$ & 0.99 & standard \\
-Gradient clip & 10.0 & standard \\
-Target update $\tau$ & 0.005 (Polyak) & standard \\
-Replay buffer & 1000 episodes & literature \\
-Batch & 32 episodes & literature \\
-Updates / 1k env steps & 4.0 & tuned \\
-Parallel envs & 64 & throughput \\
-$\epsilon$ schedule & $1.0 \to 0.05$, 50\% & literature \\
-\midrule
-Agent hidden & 64 (GRU) & standard \\
-Mixer embed dim & 32 & standard \\
-Hypernetwork hidden & 64 & standard \\
-Coalition slots $K$ & 5 & contract \\
-\midrule
-Softmax temperature & $2.0 \to 0.5$, late & tuned \\
-$\beta_{\text{sharp}}$ & $-0.02 \to 0.05$, late & tuned \\
-$\beta_{\text{cut}}$ & 0.01 & tuned \\
-$\beta_{\text{cap}}$ & 0.5 & tuned \\
-$\beta_{\text{temp}}$ & 0.01 & tuned \\
-$\beta_{\text{bg}}$ & 0.05 & tuned \\
-Capacity cap & 4.0 & tuned \\
-Affinity $\sigma$ & 0.5 & tuned \\
-\bottomrule
-\end{tabular}
-\caption{Hyperparameters. ``Literature'' values follow \cite{hu2021rethinking}
-so that the flat QMIX baseline is properly tuned rather than weak.}
-\label{tab:hparams}
-\end{table}
-
-The structure-loss weights deserve specific justification because they were
-the only values we genuinely searched. $\beta_{\text{sharp}}$ is
-\emph{negative early and positive late}: the sharpness term is row entropy,
-so a negative weight rewards soft memberships while the policy is still
-exploring and then flips to sharpen them. Without this the memberships
-saturated within roughly 50k steps, every agent collapsed into one coalition,
-and the TD gradient into the graph network died --- silently converting the
-full method into its own ablation. The softmax temperature anneals on the
-same schedule for the same reason. $\beta_{\text{cap}}$ was raised from 0.1
-to 0.5 after we observed that the cut loss scores ``everyone in one
-coalition'' just as favourably as a correct partition, leaving the capacity
-penalty as the only term opposing collapse. $\beta_{\text{bg}}$ exists
-because the background column otherwise creates a free degenerate optimum:
-put every agent in column zero, and the cut and capacity terms both vanish
-while a hard background assignment also minimizes entropy.
-
-\subsection{Implementation}
-
-The system is approximately 4{,}500 lines of Python on PyTorch and VMAS, with
-359 tests. Parameter counts are relevant to one of our analyses: flat QMIX
-trains 51{,}270 parameters, the oracle and uniform arms 61{,}991, and the
-full learned arm 92{,}013 --- 48\% more than the parameter-free coalition
-arms, owing to the 30{,}022-parameter graph network.
-
-\section{Empirical Analysis}
-\label{sec:empirical}
-
-All arms were trained for 4M environment steps unless stated, with evaluation
-every 10k steps over 16 greedy episodes. Unless noted, reported figures are
-means over the final 600k steps of training, and ``deliveries'' means
-packages delivered per episode out of four.
-
-\subsection{A perfect partition is worth nothing}
-
-Table~\ref{tab:main} is the central result. Under the linear mixer we ran
-three seeds; under the superadditive mixer of
-Section~\ref{sec:superadditive}, two.
-
-\begin{table}[t]
-\centering\small
-\begin{tabular}{@{}lcccc@{}}
-\toprule
-& seed 0 & seed 1 & seed 2 & mean \\
-\midrule
-\multicolumn{5}{@{}l}{\emph{Linear mixer}} \\
-oracle & 2.51 & 1.21 & 1.46 & $1.73 \pm 0.69$ \\
-uniform\_s & 2.34 & 1.65 & 1.82 & $1.94 \pm 0.36$ \\
-\textbf{gap} & $+0.17$ & $-0.44$ & $-0.35$ & $\mathbf{-0.21 \pm 0.33}$ \\
-\midrule
-\multicolumn{5}{@{}l}{\emph{Superadditive mixer}} \\
-oracle\_sa & 2.11 & 0.73 & --- & 1.42 \\
-uniform\_s\_sa & 1.97 & 1.48 & --- & 1.73 \\
-\textbf{gap} & $+0.14$ & $-0.75$ & --- & $\mathbf{-0.30}$ \\
-\bottomrule
-\end{tabular}
-\caption{Deliveries per episode. A ground-truth partition (oracle) against a
-constant, information-free one (uniform\_s). Both mixer architectures give a
-slightly \emph{negative} gap.}
-\label{tab:main}
-\end{table}
-
-For the linear row, $t = -1.11$ on 2 degrees of freedom; $|t|$ would need to
-exceed 4.30 for significance at $p<0.05$. The honest reading is that the
-effect is indistinguishable from zero, and in four of the five seed-pairs we
-ran it points the \emph{wrong} way. A perfect partition is not better than no
-partition.
-
-\subsection{The noise floor, and what it invalidates}
-
-The more consequential number in Table~\ref{tab:main} is not the gap but the
-spread. Oracle ranges from 1.21 to 2.51 across seeds --- a factor of two ---
-while the between-arm effect is 0.21. \textbf{Seed-to-seed variance is three
-times the size of the effect we set out to measure.}
-
-This is not merely a caveat; it invalidates a whole class of measurement. On
-four separate occasions during this project a mid-training gap appeared,
-looked substantial, and then vanished. The clearest instance: at 2.4M steps,
-seed 2 showed oracle at 0.91 against uniform\_s at 1.80, a $-0.89$ gap, which
-closed to $-0.06$ by 3M. Takeoff timing varies by nearly an order of
-magnitude across seeds at identical step counts, from nothing but the random
-number generator.
-
-The methodological rule we would impose on any continuation of this work:
-\textbf{compare only at plateau, never mid-curve, and never on one seed.} We
-state this as a finding because we violated it repeatedly before measuring
-it.
-
-\subsection{Flat QMIX wins at a matched horizon}
-
-We nearly reported that the coalition architecture beats flat QMIX. At 4M
-steps that was true --- 2.38 for the constant-membership arm against 2.07 for
-flat QMIX. But flat QMIX had not converged: its slope at 4M was $+0.84$
-deliveries per million steps while every coalition arm was flat. We had
-measured a converged treatment against an unconverged baseline.
-
-Running QMIX to 6M corrects it, as shown in Table~\ref{tab:matched}.
-
-\begin{table}[t]
-\centering\small
-\begin{tabular}{@{}lcc@{}}
-\toprule
-& deliveries & final slope \\
-\midrule
-flat QMIX @ 6M & $\mathbf{2.60 \pm 0.26}$ & $+0.33$/1M \\
-full (learned $S$) @ 6M & $2.24 \pm 0.23$ & $\approx 0$ \\
-\midrule
-oracle, 4.0M $\to$ 4.9M & 2.41 $\to$ 2.42 & flat \\
-uniform\_s, 4.0M $\to$ 4.9M & 2.41 $\to$ 2.30 & flat \\
-\bottomrule
-\end{tabular}
-\caption{At a matched 6M horizon flat QMIX beats the method, and is the only
-arm still improving.}
-\label{tab:matched}
-\end{table}
-
-\textbf{We therefore do not claim that CoalitionMix outperforms flat QMIX.}
-The defensible claim is that it \emph{converges faster and plateaus lower}.
-That the simplest and smallest model is the only one still improving at 6M is
-itself evidence against the hypothesis that the coalition machinery merely
-needed more training.
-
-We tested that hypothesis directly, since the full arm trains 48\% more
-parameters than the controls on an identical step budget. Extending it from
-4M to 6M raised it from 2.08 to 2.24 --- a real improvement, and one that
-contradicted our own prediction that it had converged. But flat QMIX gained
-$+0.53$ over the same window against full's $+0.16$. The extra parameters are
-not being starved of training; they are not buying anything.
-
-\subsection{Six mechanisms, refuted by measurement}
-
-Faced with oracle $\approx$ uniform, we audited the architecture rather than
-guessing. Eight hypotheses were formulated and tested; six died.
-Table~\ref{tab:audit} records them, because a negative result is only as
-strong as the explanations it can eliminate.
-
-\begin{table}[t]
-\centering\small
-\begin{tabular}{@{}p{3.5cm}p{3.7cm}@{}}
-\toprule
-Hypothesis & Measurement \\
-\midrule
-$g$'s ELU nonlinearity is unreachable & \textbf{Refuted}: 25\% of units sit on the bent branch \\
-The graph net over-smooths & \textbf{Refuted}: trained net preserves more agent spread than random init (0.355 vs 0.173) \\
-$b(s)$ makes $S$ redundant & \textbf{Refuted}: $b(s)$ std 0.21 vs coalition terms' 28.6 \\
-TD gradient into $S$ is misdirected & \textbf{Refuted}: who-with-whom 18.6 $>$ background 11.8 \\
-Curriculum suppresses $S$ early & \textbf{Refuted}: membership rises monotonically \\
-$\sigma$ disconnects the affinity graph & \textbf{Refuted}: median $W = 0.35$ \\
-\midrule
-$g$ is near-linear in its range & \textbf{Confirmed}: 0.19--0.52\% deviation \\
-cap$=4.0$ fails to oppose collapse & \textbf{Confirmed}: binds on 45.4\% of steps, collapse anyway \\
-\bottomrule
-\end{tabular}
-\caption{The architecture audit. Six of eight candidate explanations were
-eliminated by direct measurement.}
-\label{tab:audit}
-\end{table}
-
-One correction belongs in the record. An early probe appeared to show that
-$\phi_k$ had no effect on the slot head, with slopes identical across slots
-to four decimal places. That probe had sampled a single timestep at which
-\emph{every slot was empty}, making all $\phi_k$ identical by construction.
-Measured properly across 5{,}521 timesteps with at least two occupied slots,
-slopes vary by about 31\%. We report this because it nearly sent us to
-rewrite a component that was working.
-
-\subsection{Fixing the collapse changes structure, not reward}
-\label{sec:superadditive}
-
-Two findings survived the audit, and we addressed both. First, $g$ had
-learned a nearly straight map over its operating range despite having the
-capacity to curve, meaning a coalition's value was essentially proportional
-to the sum of its members' utilities --- which cannot express the threshold
-the task is built on, namely that a package needs three agents or does not
-move at all. We added an explicit superadditive term,
-$\mathrm{softplus}(c(\phi))\cdot\mathrm{relu}(Q_k)^2$, with a unit test
-confirming the modified mixer is measurably \emph{more} sensitive to the
-partition. Second, the capacity cap of 4.0 permitted one coalition to absorb
-four of six agents; we tightened it to $N/2$.
-
-\begin{table}[t]
-\centering\small
-\begin{tabular}{@{}lcc@{}}
-\toprule
-& before & after \\
-\midrule
-ARI vs ground truth & 0.1486 & $\mathbf{0.2424}$ \\
-Shuffled-label floor & 0.0636 & 0.0717 \\
-Timesteps all-in-one-slot & 64.0\% & $\mathbf{15.9\%}$ \\
-Distinct slots used (of 6) & 1.38 & 1.84 \\
-\midrule
-Deliveries & 2.08 & 2.05 \\
-\bottomrule
-\end{tabular}
-\caption{The collapse fix. Partition quality improves markedly against a
-shuffled-label floor; task performance does not move.}
-\label{tab:ari}
-\end{table}
-
-Table~\ref{tab:ari} is, in miniature, the entire project. The membership
-network stopped collapsing. Partition quality rose by 63\% in ARI, and the
-fraction of timesteps on which all six agents piled into a single slot fell
-by a factor of four. \textbf{Task performance did not change.}
-
-Together with Table~\ref{tab:main} this gives two \emph{independent}
-manipulations of partition quality --- perfect-versus-constant, and
-collapsed-versus-repaired --- spanning essentially the whole achievable
-range, neither of which moved the reward.
-
-\subsection{Observability helped the policy, not the partition}
-
-Before the above, we closed a genuine defect: neither the policy nor the
-membership network could observe package mass or crew requirement. Adding
-those channels, plus visibility of other agents, took flat QMIX from 0.69 to
-2.20 deliveries. It left oracle-versus-uniform exactly where it had been.
-This cleanly separates ``the learner was blind'' from ``the partition is
-inert''; only the first was true, and fixing it did not rescue the second.
-
-\section{Good and Bad Aspects of the Implementation}
-
-\paragraph{What we think was done well.}
-The \textbf{oracle control} is the single most valuable design decision. Most
-negative results in this area cannot exclude the possibility that the
-structure was simply not learned well enough; by handing one arm the
-ground-truth partition we establish an upper bound instead of a failure.
-The \textbf{scripted gate} is the second: validating that the task rewards
-correct assignment, using non-learning policies, before training anything,
-means a null result cannot be dismissed as a badly chosen task --- and the
-gate demonstrably discriminates, having rejected an earlier task version.
-The \textbf{provider ladder} isolates exactly one component. The
-\textbf{audit} replaced argument with measurement and eliminated six of our
-own hypotheses, including several we had been confident about. And we
-\textbf{caught our own methodological error} on horizon matching, which
-reversed the one positive claim we were prepared to make; we would rather
-report that than have a reader find it.
-
-\paragraph{What was not done well.}
-Most results rest on \textbf{one to three seeds}, and our own noise-floor
-analysis shows this is inadequate for effects of the size we were chasing.
-This is the principal weakness of the work. We ran at \textbf{six agents},
-below the regime in which any published work demonstrates that grouping
-identity matters --- VAST's assignment strategies separate only at eighty.
-Our capacity cap of $N/2 = 3$ \textbf{coincides with the largest crew
-requirement} in the task, so part of the ARI improvement in
-Table~\ref{tab:ari} may be mechanical rather than learned; the codebase's own
-documentation warns against setting that value from task knowledge, and a
-reader is entitled to discount it. One logged diagnostic, $k_{\text{eff}}$,
-reads exactly 5.00 at every step of every run and is uninformative; we
-discovered this only while writing up. We also spent substantial compute
-before measuring the seed variance that would have told us how much compute
-was needed.
-
-\paragraph{What we would do differently.}
-Measure the noise floor \emph{first}, with five seeds of two arms, and use it
-to size every subsequent comparison. Fix the horizon-matching protocol before
-collecting rather than after. And choose $N$ by reference to where the
-literature actually demonstrates the effect, rather than by what trains
-quickly.
-
-\section{Conclusion}
-\label{sec:conclusion}
-
-We asked whether the reward signal should decide which agents are grouped
-together, and built a method that lets it. On a task we verified independently
-requires coalitions, with the learner given full visibility of the crew
-requirements it is graded on, a perfect partition bought nothing over a
-constant one --- under two mixer architectures, with seeds, and with an
-upper-bound control that most negative results cannot offer. Repairing the
-membership network's collapse improved partition quality substantially and
-task reward not at all. Flat QMIX, run to the same horizon, beat every
-coalition variant we built.
-
-We do not read this as evidence that coalition structure is never useful. We
-read it as evidence that, at six agents on this task, any such effect is
-smaller than the seed-to-seed noise --- which is precisely what VAST's own
-assignment-strategy ablation reports below eighty agents, and which the
-sub-team literature's framing as a \emph{scalability} technique would
-predict.
-
-Two continuations follow directly. The first is scale: the hypothesis with
-published support is that assignment identity begins to matter when flat
-factorization breaks down, around $N \gtrsim 80$, which our $N = 6$ setting
-cannot test. The second is task structure: HECOGrid \cite{liu2023saf} exposes
-a coordination level $c$ controlling how many agents must act together, and
-to our knowledge \emph{no grouping-aware value-factorization method has ever
-been evaluated on it}. Either would discriminate between ``coalition
-structure does not help'' and ``coalition structure does not help here,''
-which our experiments, by design, cannot. A third direction, suggested by our
-finding that the partition changes $Q_{\text{tot}}$ without changing the
-policy, is to let coalitions shape \emph{action selection} rather than only
-credit, as deep coordination graphs \cite{boehmer2020dcg} do for pairwise
-payoffs.
-
-\balance
-\bibliographystyle{plain}
-\bibliography{refs}
-
+	\twocolumn[
+	\begin{@twocolumnfalse}
+		\maketitle
+		\begin{abstract}
+			\noindent
+			Cooperative value factorization methods split a single team reward across
+			individual agents. Recent work such as VAST and GoMARL improves over flat
+			mixers by grouping agents into sub-teams first, but leaves open what should
+			actually determine those groups. We built DynaCoalition, a QMIX variant that
+			learns soft, state-dependent coalition memberships directly from the
+			temporal-difference (TD) loss, and tested it on a six-agent transport task
+			where scripted coalition assignment beats a single swarm by $1.79\times$.
+			Across three seeds, handing the mixer a ground-truth \emph{oracle} partition
+			yields no advantage over a constant, uninformative uniform partition
+			($-0.21 \pm 0.33$ deliveries per episode). Switching to a superadditive mixer
+			gives the same result ($-0.30$ across two seeds). Direct diagnostics rule out
+			six potential implementation bugs. Repairing membership collapse raises
+			Adjusted Rand Index (ARI) by 63\% while leaving deliveries flat, and flat QMIX
+			run to a matched 6M-step budget outperforms every coalition variant. The main
+			obstacle is statistical: seed-to-seed variance is three times larger than the
+			gap between arms. This matches VAST's own ablation, where random grouping
+			performed as well as learned grouping in two of three domains and assignment
+			identity only mattered at 80 agents.
+		\end{abstract}
+		\vspace{1em}
+	\end{@twocolumnfalse}
+	]
+	
+	\section{Introduction}
+	
+	Cooperative multi-agent reinforcement learning gives an entire team one shared
+	reward, so the algorithm has to figure out which agents earned it. Value
+	factorization tackles this by writing the joint value $Q_{\text{tot}}$ as a
+	monotone function of individual utilities $Q_i$. Because the mixing function is
+	monotone, each agent can pick actions greedily from its own $Q_i$ at test time
+	while training happens centrally. VDN \cite{sunehag2018vdn} sums the utilities,
+	QMIX \cite{rashid2018qmix} passes them through a state-conditioned monotone
+	hypernetwork, and QPLEX \cite{wang2021qplex} uses a duplex dueling structure
+	that relaxes strict monotonicity while keeping the individual-global-max (IGM)
+	property.
+	
+	All of these mixers are flat: every agent feeds into a single global mixing
+	layer. With larger teams, each agent's contribution gets diluted inside one
+	scalar signal, and the mixer has to untangle agents working on separate
+	subtasks. Grouping agents into sub-teams is a natural way to add structure.
+	VAST \cite{phan2021vast} factorizes over variable sub-teams, GoMARL
+	\cite{zang2023gomarl} learns groups automatically, and HYGMA
+	\cite{liu2025hygma} clusters agent histories with spectral methods.
+	
+	Those papers show that grouping can help, yet they do not settle \textbf{what
+		signal should form the groups}. VAST assigns sub-teams outside the value loss
+	using random, fixed, spatial, or meta-gradient strategies. GoMARL relies on a
+	select-and-kick-out heuristic that freezes during training. HYGMA runs periodic
+	spectral clustering separately from the TD objective. None of them let the
+	team's TD error directly train who groups with whom.
+	
+	DynaCoalition puts a soft membership matrix inside the mixer so TD gradients
+	flow straight into the grouping network. Memberships update at every timestep
+	during training and disappear at execution time, leaving decentralized greedy
+	policies unchanged from QMIX.
+	
+	Testing a learned grouping module alone is tricky: if it performs poorly, you
+	cannot tell whether grouping is unhelpful or the module just failed to learn.
+	We included an \emph{oracle} arm fed ground-truth contact partitions and
+	compared it against a constant, information-free uniform partition. On our
+	six-agent transport task, the two perform identically under both a linear
+	monotone mixer and a superadditive mixer. Section~\ref{sec:empirical} walks
+	through the six architectural bugs we checked and ruled out, a collapse fix
+	that raised ARI without moving deliveries, and an unmatched-horizon mistake we
+	caught late in the project that reversed our initial comparison against flat
+	QMIX.
+	
+	\section{Related Work}
+	
+	\paragraph{Value factorization.}
+	VDN \cite{sunehag2018vdn} sums individual utilities, while QMIX
+	\cite{rashid2018qmix} uses a hypernetwork conditioned on global state to produce
+	non-negative mixing weights, keeping decentralized execution consistent with
+	the joint argmax. QPLEX \cite{wang2021qplex} widens the representable value
+	class via duplex dueling. Implementation details matter heavily for QMIX: Hu et
+	al.\ \cite{hu2021rethinking} found that Adam, TD($\lambda$), slower $\epsilon$
+	decay, and larger replay buffers yield large gains over early baselines. We
+	used those settings so our flat QMIX baseline would not be artificially weak.
+	BenchMARL \cite{bettini2024benchmarl} also reported that off-the-shelf QMIX
+	underperforms on VMAS, reinforcing the need for careful baseline tuning.
+	
+	\paragraph{Grouping and sub-team factorization.}
+	VAST \cite{phan2021vast} is closest to our setup. It sums utilities inside
+	variable sub-teams and mixes sub-team totals with VDN, QMIX, or QTRAN. In its
+	assignment ablation (comparing random, fixed, spatial, and meta-gradient
+	grouping), every variant including random assignment beat flat baselines by
+	similar amounts in two of three domains. Assignment identity only separated
+	methods in Battle at 80 agents, and at 4 agents flat QTRAN matched VAST.
+	Because VAST targeted large swarms (up to 800 agents), its results give useful
+	context for our six-agent study.
+	
+	GoMARL \cite{zang2023gomarl} pairs two-level group factorization with a
+	select-and-kick-out heuristic that shifts low-contribution agents until groups
+	stabilize. HYGMA \cite{liu2025hygma} builds time-varying hypergraphs from
+	periodic spectral clustering of state histories. GACG \cite{duan2024gacg}
+	groups agents from observation histories to guide coordination-graph
+	communication and behavioral similarity. DCMGA \cite{wang2026dcmga} switches
+	between local and global cooperation using a learned partner-count threshold.
+	In each case, grouping comes from heuristics, periodic clustering, or auxiliary
+	losses rather than directly from the TD value objective.
+	
+	\paragraph{Game-theoretic credit assignment.}
+	Other methods borrow from cooperative game theory. SHAQ \cite{wang2022shaq} and
+	SQDDPG \cite{wang2020sqddpg} bring Shapley value approximations into Q-learning
+	and actor-critic updates. The Owen value \cite{owen1977values} generalizes
+	Shapley values to games with \emph{a priori} unions, separating inter-coalition
+	and intra-coalition credit. More recent work applies nucleolus-based credit
+	assignment to promote small effective coalitions \cite{nucleolus2025}.
+	
+	\paragraph{Environments and evaluation.}
+	We built our scenario in VMAS \cite{bettini2022vmas}, a vectorized PyTorch
+	simulator with a cooperative \texttt{transport} task. We skipped SMACv2
+	\cite{ellis2023smacv2} because its procedural maps do not let us directly set
+	the required coalition size. HECOGrid \cite{liu2023saf} does expose a
+	coordination-level knob $c$ for how many agents must occupy a treasure
+	together, and we highlight it as a next step in Section~\ref{sec:conclusion}.
+	Our structure losses adapt the normalized-cut and orthogonality penalties from
+	MinCutPool \cite{bianchi2020mincutpool}. We score partition alignment with
+	Adjusted Rand Index (ARI) \cite{hubert1985ari} and report across-seed spread
+	rather than single-seed point estimates \cite{agarwal2021rliable}.
+	
+	\section{Approach and Implementation}
+	
+	\begin{figure*}[t]
+		\centering
+		\includegraphics[width=\textwidth]{../figures/figure1_architecture.png}
+		\caption{DynaCoalition architecture. A soft membership matrix $S$ pools
+			per-agent utilities $Q_i$ into $K$ coalition slots plus a background slot
+			before monotone mixing into $Q_{\text{tot}}$. Memberships exist only during
+			centralized training; agents act greedily on $Q_i$ at test time.}
+		\label{fig:arch}
+	\end{figure*}
+	
+	\subsection{The CoalitionMix operator}
+	
+	Let $N$ agents output utilities $Q_i$, and let $S \in \mathbb{R}^{N \times
+		(K+1)}$ be a row-stochastic soft membership matrix. Column $0$ acts as a
+	\emph{background slot} for ungrouped agents; columns $1 \ldots K$ are coalition
+	slots. Utilities pool inside each slot as
+	\begin{equation}
+		Q_k \;=\; \sum_{i=1}^{N} S_{ik}\, w_i\, Q_i ,
+	\end{equation}
+	where $w_i \ge 0$ is a learned per-agent weight. A shared monotone network $g$
+	mixes the coalition slots:
+	\begin{equation}
+		\label{eq:qtot}
+		Q_{\text{tot}} = b(s) + \sum_{k=1}^{K}\!\big[g(Q_k;\phi_k) - g(0;\phi_k)\big]
+		+ g_{\text{bg}}(Q_0; s).
+	\end{equation}
+	The conditioning vector $\phi_k = (s, z_k, m_k)$ combines the global state $s$,
+	the mean agent feature $z_k$ in slot $k$, and the slot mass $m_k$. Sharing a
+	single $g$ across slots avoids permutation ambiguity because slot indices have
+	no fixed meaning. Subtracting $g(0;\phi_k)$ guarantees empty slots contribute
+	zero. Giving the background slot its own head $g_{\text{bg}}$ without
+	zero-subtraction keeps ungrouped agents receiving TD gradients instead of
+	dropping out of learning. Monotonicity of $g$ in $Q_k$ preserves IGM for
+	decentralized execution. Figure~\ref{fig:arch} shows the complete pipeline.
+	
+	\subsection{Membership providers as a controlled ladder}
+	
+	We keep the agent network, mixer, and training loop identical across runs and
+	swap only the module that produces $S$:
+	
+	\begin{itemize}\itemsep1pt
+		\item \textbf{full}: graph network over a distance-based affinity graph,
+		trained jointly by TD gradients from $Q_{\text{tot}}$ and structure losses.
+		\item \textbf{detached}: same graph network, with $S$ detached before the mixer
+		so only structure losses train it.
+		\item \textbf{oracle}: parameter-free one-hot ground-truth contact labels.
+		\item \textbf{uniform\_s}: parameter-free constant $1/(K{+}1)$ everywhere,
+		carrying zero partition information.
+		\item \textbf{random\_s}, \textbf{nearest}, \textbf{poscluster}: additional
+		parameter-free controls spanning intermediate partition quality.
+		\item \textbf{qmix}: standard flat QMIX without $S$.
+	\end{itemize}
+	
+	Comparing \textbf{oracle} against \textbf{uniform\_s} is the core test. Both
+	are parameter-free with no auxiliary losses; the only change is whether the
+	mixer receives ground-truth groups or a flat constant. Any performance gap
+	between them caps what partition information can buy on this task.
+	
+	\subsection{Task design and scripted validation}
+	
+	Six agents push four packages to a goal in a custom VMAS transport arena over a
+	400-step episode. Packages require stiction crews of $[1,2,3,3]$ agents, so a
+	3-agent package will not move if only two agents push it. Package masses scale
+	with crew size, and delivery rewards scale with mass.
+	
+	Before running RL, we verified that the task actually rewards splitting into
+	coalitions using three scripted policies: \texttt{assign} splits agents into
+	matched crews per package, \texttt{partition} sends each agent to its own
+	nearest package, and \texttt{swarm} moves all six agents together one package
+	at a time. At our training reward scale, \texttt{assign} beats
+	\texttt{partition} by $1.83\times$ and \texttt{swarm} by $1.79\times$. An
+	earlier environment draft failed this gate because \texttt{swarm} beat
+	\texttt{assign}, so we scrapped it.
+	
+	\subsection{Observation space}
+	
+	Early runs showed that neither the agents nor the membership network could see
+	package mass or required crew size. We expanded each agent's observation to 42
+	values: own position and velocity (4); for the \emph{two nearest} packages,
+	relative position to self and to the goal, package velocity, required crew,
+	mass, and contact flag ($2 \times 9 = 18$); plus relative position and velocity
+	of the other five agents ($5 \times 4 = 20$). The graph network also receives a
+	10-dimensional per-agent feature vector with the same crew, mass, and contact
+	channels.
+	
+	Distance-sorting packages rather than indexing them by fixed ID proved
+	essential. Switching to fixed-identity slots over all four packages dropped
+	deliveries from 2.38 down to 0.69. Sorting by proximity gives agents a strong
+	spatial inductive bias while still passing package attributes cleanly.
+	
+	\subsection{Hyperparameters and design choices}
+	
+	Table~\ref{tab:hparams} lists all training settings. Entries labeled
+	\emph{literature} follow Hu et al.\ \cite{hu2021rethinking} to ensure a strong
+	flat QMIX baseline. Entries labeled \emph{contract} were locked before running
+	experiments so task structure would not leak into hyperparameters; specifically,
+	we set $K = 5$ slots so $K$ never equals the package count ($M = 4$).
+	
+	\begin{table}[t]
+		\centering\small
+		\begin{tabular}{@{}lll@{}}
+			\toprule
+			Parameter & Value & Provenance \\
+			\midrule
+			Optimizer & Adam & literature \\
+			Learning rate & $5\times10^{-4}$ & literature \\
+			TD($\lambda$) & 0.6 & literature \\
+			Discount $\gamma$ & 0.99 & standard \\
+			Gradient clip & 10.0 & standard \\
+			Target update $\tau$ & 0.005 (Polyak) & standard \\
+			Replay buffer & 1000 episodes & literature \\
+			Batch & 32 episodes & literature \\
+			Updates / 1k env steps & 4.0 & tuned \\
+			Parallel envs & 64 & throughput \\
+			$\epsilon$ schedule & $1.0 \to 0.05$, 50\% & literature \\
+			\midrule
+			Agent hidden & 64 (GRU) & standard \\
+			Mixer embed dim & 32 & standard \\
+			Hypernetwork hidden & 64 & standard \\
+			Coalition slots $K$ & 5 & contract \\
+			\midrule
+			Softmax temperature & $2.0 \to 0.5$, late & tuned \\
+			$\beta_{\text{sharp}}$ & $-0.02 \to 0.05$, late & tuned \\
+			$\beta_{\text{cut}}$ & 0.01 & tuned \\
+			$\beta_{\text{cap}}$ & 0.5 & tuned \\
+			$\beta_{\text{temp}}$ & 0.01 & tuned \\
+			$\beta_{\text{bg}}$ & 0.05 & tuned \\
+			Capacity cap & 4.0 & tuned \\
+			Affinity $\sigma$ & 0.5 & tuned \\
+			\bottomrule
+		\end{tabular}
+		\caption{Hyperparameters. Literature values follow \cite{hu2021rethinking} so
+			flat QMIX is properly tuned.}
+		\label{tab:hparams}
+	\end{table}
+	
+	Only the structure-loss weights were tuned by hand. Because the sharpness term
+	is row entropy, $\beta_{\text{sharp}}$ starts negative to keep memberships soft
+	during early exploration and later turns positive to sharpen them. Without that
+	schedule, memberships saturated within 50k steps, collapsing all agents into
+	one slot and killing the TD gradient into the graph network. Softmax
+	temperature anneals on the same schedule. We increased $\beta_{\text{cap}}$
+	from 0.1 to 0.5 because the cut loss gives a single giant coalition the same
+	score as a clean split, leaving the capacity penalty to block collapse.
+	$\beta_{\text{bg}}$ stops the network from dumping every agent into the
+	background slot to zero out cut and capacity penalties.
+	
+	\subsection{Implementation}
+	
+	The codebase is roughly 4{,}500 lines of Python using PyTorch and VMAS, covered
+	by 359 tests. Flat QMIX has 51{,}270 trainable parameters, \texttt{oracle} and
+	\texttt{uniform\_s} have 61{,}991, and \texttt{full} has 92{,}013 (48\% more
+	than the parameter-free coalition arms due to the 30{,}022-parameter graph
+	network).
+	
+	\section{Empirical Analysis}
+	\label{sec:empirical}
+	
+	Standard runs trained for 4M environment steps, multi-seed comparisons ran to
+	3M, and matched-horizon extensions ran to 6M (noted in each table and figure).
+	Greedy evaluation ran every 10k steps across 16 episodes. ``Deliveries'' means
+	packages delivered per episode out of four, averaged over the stated 600k-step
+	window.
+	
+	\subsection{A perfect partition performs no better than a constant one}
+	
+	Table~\ref{tab:main} and Figure~\ref{fig:seedvar} summarize the main test of
+	\texttt{oracle} versus \texttt{uniform\_s} over the 2.4M--3.0M window across
+	three seeds for the linear mixer and two seeds for the superadditive mixer
+	(Section~\ref{sec:superadditive}).
+	
+	\begin{figure*}[t]
+		\centering
+		\includegraphics[width=0.96\textwidth]{../figures/fig_seed_variance.png}
+		\caption{Seed-to-seed variance dominates partition identity. (a) Individual
+			learning curves for \texttt{oracle} and \texttt{uniform\_s} across three seeds
+			up to 3M steps, showing wide variation in takeoff timing. (b) Paired final
+			deliveries (2.4M--3.0M window) for both the linear and superadditive mixers:
+			in four of five pairs, the ground-truth oracle trails the constant baseline.}
+		\label{fig:seedvar}
+	\end{figure*}
+	
+	\begin{table}[t]
+		\centering\small
+		\begin{tabular}{@{}lcccc@{}}
+			\toprule
+			& seed 0 & seed 1 & seed 2 & mean $\pm$ sd \\
+			\midrule
+			\multicolumn{5}{@{}l}{\emph{Linear mixer (2.4M--3.0M window)}} \\
+			oracle & 2.51 & 1.21 & 1.46 & $1.73 \pm 0.69$ \\
+			uniform\_s & 2.34 & 1.65 & 1.82 & $1.94 \pm 0.36$ \\
+			\textbf{gap} & $+0.17$ & $-0.44$ & $-0.35$ & $\mathbf{-0.21 \pm 0.33}$ \\
+			\midrule
+			\multicolumn{5}{@{}l}{\emph{Superadditive mixer (2.4M--3.0M window)}} \\
+			oracle\_sa & 2.11 & 0.73 & --- & 1.42 \\
+			uniform\_s\_sa & 1.97 & 1.48 & --- & 1.73 \\
+			\textbf{gap} & $+0.14$ & $-0.75$ & --- & $\mathbf{-0.30}$ \\
+			\bottomrule
+		\end{tabular}
+		\caption{Deliveries per episode for \texttt{oracle} vs.\ \texttt{uniform\_s}.
+			Standard deviations are computed across seeds. Both mixer architectures yield a
+			slightly negative gap.}
+		\label{tab:main}
+	\end{table}
+	
+	On the linear mixer, a paired $t$-test yields $t = -1.11$ ($\text{df}=2$), well
+	below the $|t| > 4.30$ threshold for $p < 0.05$. Across both mixers, the oracle
+	trails the constant baseline in four of five paired runs. Handing the mixer a
+	perfect partition produces no measurable gain.
+	
+	\subsection{Seed variance dominates the effect size}
+	
+	The spread in Table~\ref{tab:main} and Figure~\ref{fig:seedvar}(a) explains why
+	single-seed runs misled us earlier. Across seeds, \texttt{oracle} swings from
+	1.21 to 2.51 deliveries (over $2\times$), whereas the mean gap between arms is
+	0.21. Seed-to-seed standard deviation is roughly three times larger than the
+	effect we were trying to measure.
+	
+	That variance created repeated false leads mid-training. Four separate times, a
+	sizeable mid-curve gap vanished before plateau. On seed 2 at 2.4M steps,
+	\texttt{oracle} sat at 0.91 against \texttt{uniform\_s} at 1.80 (a $-0.89$
+	gap), then closed to $-0.06$ by 3M. Takeoff timing shifts dramatically from the
+	random seed alone. Future experiments on this task should compare arms only at
+	plateau and never draw conclusions from one seed.
+	
+	\subsection{Flat QMIX wins at a matched horizon}
+	
+	At 4M steps, CoalitionMix looked ahead of flat QMIX: 2.38 deliveries for
+	\texttt{uniform\_s} versus 2.07 for \texttt{qmix}. Checking slopes showed why
+	that comparison was invalid. Every coalition arm had already leveled off by 4M,
+	while flat QMIX was still climbing at $+0.84$ deliveries per million steps.
+	
+	\begin{figure*}[t]
+		\centering
+		\includegraphics[width=0.96\textwidth]{../figures/fig_matched_horizon_6m.png}
+		\caption{Matched-horizon comparison up to 6M steps on seed 0. Coalition arms
+			learn faster early on and plateau by 4M (dashed line), while flat QMIX keeps
+			climbing and overtakes every coalition variant in both (a) packages delivered
+			and (b) mean episode return.}
+		\label{fig:horizon6m}
+	\end{figure*}
+	
+	Running seed 0 out to 6M flips the ranking (Table~\ref{tab:matched},
+	Figure~\ref{fig:horizon6m}). Flat QMIX reaches 2.60 deliveries and is still
+	rising ($+0.33$ per 1M steps), while \texttt{full} stalls at 2.24 and both
+	parameter-free coalition arms stay flat through 4.9M. CoalitionMix learns
+	faster early, but plateaus below flat QMIX.
+	
+	\begin{table}[t]
+		\centering\small
+		\begin{tabular}{@{}lcc@{}}
+			\toprule
+			Arm (seed 0) & deliveries (final 600k) & final slope \\
+			\midrule
+			flat QMIX @ 6M & \textbf{2.60} & $+0.33$/1M \\
+			full (learned $S$) @ 6M & 2.24 & $\approx 0$ \\
+			\midrule
+			oracle, 4.0M $\to$ 4.9M & 2.41 $\to$ 2.42 & flat \\
+			uniform\_s, 4.0M $\to$ 4.9M & 2.41 $\to$ 2.30 & flat \\
+			\bottomrule
+		\end{tabular}
+		\caption{Matched-horizon results on seed 0. Within-run evaluation standard
+			deviations are omitted because consecutive evaluations are autocorrelated.}
+		\label{tab:matched}
+	\end{table}
+	
+	We also checked whether \texttt{full} simply needed more training steps for its
+	48\% larger parameter count. Extending \texttt{full} from 4M to 6M did move it
+	from 2.08 to 2.24 ($+0.16$), showing it had not completely stopped improving.
+	Over the same 2M steps, however, flat QMIX gained $+0.53$. The extra 30k
+	graph-network parameters are not starved of samples; they are not paying for
+	themselves.
+	
+	\subsection{Auditing six candidate failure modes}
+	
+	After seeing \texttt{oracle} match \texttt{uniform\_s}, we tested eight
+	hypotheses for why the architecture might be ignoring $S$. Direct logging ruled
+	out six of them (Table~\ref{tab:audit}).
+	
+	\begin{table}[t]
+		\centering\small
+		\begin{tabular}{@{}p{3.5cm}p{3.7cm}@{}}
+			\toprule
+			Hypothesis & Measurement \\
+			\midrule
+			$g$'s ELU nonlinearity is inactive & \textbf{Refuted}: 25\% of units operate on the negative branch \\
+			Graph net over-smooths embeddings & \textbf{Refuted}: trained net preserves wider agent spread than init (0.355 vs.\ 0.173) \\
+			State bias $b(s)$ dominates $S$ & \textbf{Refuted}: $b(s)$ std 0.21 vs.\ coalition terms 28.6 \\
+			TD gradient into $S$ is misdirected & \textbf{Refuted}: coalition-assignment norm 18.6 $>$ background 11.8 \\
+			Curriculum suppresses $S$ early & \textbf{Refuted}: membership norm rises monotonically \\
+			$\sigma$ disconnects affinity graph & \textbf{Refuted}: median edge weight $W = 0.35$ \\
+			\midrule
+			$g$ is near-linear over its range & \textbf{Confirmed}: 0.19--0.52\% deviation from linear \\
+			cap$=4.0$ fails to stop collapse & \textbf{Confirmed}: binds on 45.4\% of steps yet collapse persists \\
+			\bottomrule
+		\end{tabular}
+		\caption{Architecture audit. Six suspected bugs were eliminated by direct
+			measurement; two real issues were confirmed and repaired.}
+		\label{tab:audit}
+	\end{table}
+	
+	One early probe nearly sent us down a rabbit hole: checking a single timestep
+	made it look like $\phi_k$ had zero effect on $g$, with identical slopes across
+	slots to four decimals. Every coalition slot happened to be empty on that step,
+	making all $\phi_k$ identical by construction. Measuring across 5{,}521
+	timesteps with at least two occupied slots showed roughly 31\% slope variation
+	across slots.
+	
+	\subsection{Fixing membership collapse improves ARI, not deliveries}
+	\label{sec:superadditive}
+	
+	We fixed the two confirmed issues from the audit. First, because $g$ stayed
+	nearly linear over its operating range, coalition values behaved additively and
+	could not represent the task's stiction threshold. We added an explicit
+	superadditive term, $\mathrm{softplus}(c(\phi))\cdot\mathrm{relu}(Q_k)^2$,
+	verified by unit test to make $Q_{\text{tot}}$ more sensitive to partition
+	changes. Second, we lowered the capacity cap from 4.0 to $N/2 = 3$ so a single
+	slot could no longer swallow four of the six agents.
+	
+	\begin{figure*}[t]
+		\centering
+		\includegraphics[width=0.96\textwidth]{../figures/fig_collapse_vs_reward.png}
+		\caption{Repairing slot collapse changes partition structure without moving
+			reward (seed 0, $n=1$). (a) ARI rises 63\% above the shuffled-label floor while
+			all-in-one-slot collapse drops fourfold. (b) Deliveries for \texttt{full} and
+			\texttt{full\_sa} overlap throughout training (2.08 vs.\ 2.05 at 4M).}
+		\label{fig:collapse}
+	\end{figure*}
+	
+	\begin{table}[t]
+		\centering\small
+		\begin{tabular}{@{}lcc@{}}
+			\toprule
+			Metric (seed 0, $n=1$) & before & after \\
+			\midrule
+			ARI vs.\ ground truth & 0.1486 & \textbf{0.2424} \\
+			Shuffled-label floor & 0.0636 & 0.0717 \\
+			Timesteps all-in-one-slot & 64.0\% & \textbf{15.9\%} \\
+			Distinct slots used (of 6) & 1.38 & 1.84 \\
+			\midrule
+			Deliveries & 2.08 & 2.05 \\
+			\bottomrule
+		\end{tabular}
+		\caption{Effect of the superadditive mixer and tightened capacity cap on
+			partition quality and task return (seed 0, $n=1$).}
+		\label{tab:ari}
+	\end{table}
+	
+	Table~\ref{tab:ari} and Figure~\ref{fig:collapse} show the outcome. Slot
+	collapse dropped fourfold and ARI jumped 63\% above the shuffled baseline, yet
+	deliveries stayed flat (2.08 vs.\ 2.05). Together with Table~\ref{tab:main},
+	two independent shifts in partition quality (oracle vs.\ uniform, and collapsed
+	vs.\ repaired) left task return unchanged.
+	
+	\subsection{Observability fixed the policy, not the partition}
+	
+	Earlier versions of the environment omitted package mass, crew requirements,
+	and other agents' velocities from the observations. Adding those channels
+	lifted flat QMIX from 0.69 to 2.20 deliveries without changing the gap between
+	\texttt{oracle} and \texttt{uniform\_s}. Partial observability had been
+	throttling the base policy rather than hiding a benefit of coalition mixing.
+	
+	\section{Implementation Strengths and Limitations}
+	
+	\paragraph{What worked well.}
+	Adding the \textbf{oracle control} turned an ambiguous training failure into an
+	upper bound on what partition information is worth here. The \textbf{scripted
+		policy gate} verified that the task actually rewards coalitions before we spent
+	compute on RL, and caught a broken early environment draft. The
+	\textbf{provider ladder} isolated the membership module cleanly, the
+	\textbf{architecture audit} ruled out six false leads with direct measurements,
+	and checking learning slopes caught our unmatched-horizon error against flat
+	QMIX.
+	
+	\paragraph{Limitations.}
+	Our biggest limitation is \textbf{seed count}: most comparisons use one to
+	three seeds, which our own variance numbers show is underpowered for small
+	effects. Second, we tested at \textbf{$N=6$ agents}, well below the $N=80$
+	regime where VAST saw grouping strategies separate. Third, setting the capacity
+	cap to $N/2 = 3$ happens to match the largest crew size in the task, so part of
+	the ARI gain in Table~\ref{tab:ari} may be mechanical rather than learned.
+	Fourth, one logged diagnostic ($k_{\text{eff}}$) printed 5.00 at every step due
+	to a logging bug caught only during write-up.
+	
+	\paragraph{What we would do differently.}
+	Measure the seed-to-seed noise floor first using five seeds on two baseline
+	arms to size every experiment, lock a plateau-based horizon rule up front, and
+	evaluate at agent counts where flat mixers are known to break down.
+	
+	\section{Conclusion}
+	\label{sec:conclusion}
+	
+	We tested whether TD error should learn soft, state-dependent coalition
+	memberships inside a monotone value mixer. On a six-agent transport task
+	verified to require coalitions and with full visibility of crew requirements, a
+	ground-truth oracle partition performed no better than a constant uniform
+	partition under both linear and superadditive mixers. Fixing slot collapse
+	raised ARI by 63\% with no change in deliveries, and flat QMIX beat every
+	coalition variant once run to a matched 6M-step horizon.
+	
+	This does not mean coalition factorization never helps. Rather, at six agents,
+	any gain from partition identity sits well below seed-to-seed variance, which
+	aligns with VAST's ablation showing that assignment strategies only diverge at
+	80 agents.
+	
+	Three next steps follow from these findings. First, scaling to $N \gtrsim 80$
+	agents where flat QMIX saturates would test TD-learned memberships in the
+	regime sub-team methods actually target. Second, testing on HECOGrid
+	\cite{liu2023saf} would let us sweep the required coordination level $c$
+	directly. Third, because changing $S$ shifted $Q_{\text{tot}}$ without changing
+	greedy policies, letting learned coalitions influence \emph{action selection}
+	rather than only credit assignment (as deep coordination graphs
+	\cite{boehmer2020dcg} do for pairwise payoffs) is a natural direction to test.
+	
+	\balance
+	\bibliographystyle{plain}
+	\bibliography{refs}
+	
 \end{document}
